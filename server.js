@@ -45,6 +45,105 @@ app.get("/api/companies/:ticker",db,async(req,res,next)=>{try{const ticker=Strin
 
 const USDJPY_SIMULATED=150;
 const TRADE_FEE_RATE=0.001;
+
+app.post("/api/orders",db,auth,async(req,res,next)=>{
+ const client=await pool.connect();
+ try{
+  const ticker=String(req.body.ticker||"").trim().toUpperCase(),side=String(req.body.side||"").toUpperCase();
+  const quantity=Number(req.body.quantity),limitPrice=Number(req.body.limitPrice);
+  if(!/^[A-Z0-9.-]{1,24}$/.test(ticker)||!["BUY","SELL"].includes(side)||!Number.isSafeInteger(quantity)||quantity<1||quantity>1000000||!Number.isFinite(limitPrice)||limitPrice<=0||limitPrice>1000000000000)
+   return res.status(400).json({error:"INVALID_ORDER",message:"注文内容を確認してください。"});
+  await client.query("BEGIN");
+  const p=await client.query("SELECT id,cash_jpy FROM players WHERE id=$1 FOR UPDATE",[req.player.id]);
+  const c=await client.query("SELECT id,ticker,name,currency FROM companies WHERE ticker=$1 AND is_listed=true AND is_fictional=true FOR SHARE",[ticker]);
+  if(!p.rowCount||!c.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"COMPANY_NOT_FOUND",message:"銘柄が見つかりません。"})}
+  const company=c.rows[0],fx=company.currency==="USD"?USDJPY_SIMULATED:1;
+  let cash=Number(p.rows[0].cash_jpy),reservedJpy=0;
+  if(side==="BUY"){
+   const grossJpy=Math.round(limitPrice*quantity*fx*100)/100;
+   const feeJpy=Math.round(grossJpy*TRADE_FEE_RATE);
+   reservedJpy=grossJpy+feeJpy;
+   if(cash<reservedJpy){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_CASH",message:"指値価格で計算した必要資金が足りません。"})}
+   cash-=reservedJpy;
+   await client.query("UPDATE players SET cash_jpy=$1,updated_at=now() WHERE id=$2",[Math.round(cash),req.player.id]);
+  }else{
+   const h=await client.query("SELECT quantity FROM holdings WHERE player_id=$1 AND company_id=$2 FOR UPDATE",[req.player.id,company.id]);
+   const held=h.rowCount?Number(h.rows[0].quantity):0;
+   const pending=await client.query("SELECT COALESCE(SUM(quantity),0) AS quantity FROM orders WHERE player_id=$1 AND company_id=$2 AND side='SELL' AND status='PENDING' AND order_type='LIMIT'",[req.player.id,company.id]);
+   if(held-Number(pending.rows[0].quantity)<quantity){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_SHARES",message:"他の待機中の売り注文を除くと、保有株数が足りません。"})}
+  }
+  const o=await client.query("INSERT INTO orders(player_id,company_id,side,order_type,quantity,limit_price,validity,status) VALUES($1,$2,$3,'LIMIT',$4,$5,'GTC','PENDING') RETURNING id,side,quantity,limit_price,status,created_at",[req.player.id,company.id,side,quantity,limitPrice]);
+  await client.query("COMMIT");
+  res.json({success:true,order:o.rows[0],reservedJpy,cashJpy:Math.round(cash)});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}
+});
+app.get("/api/orders",db,auth,async(req,res,next)=>{try{
+ const values=[req.player.id],ticker=String(req.query.ticker||"").trim().toUpperCase();
+ let filter="";
+ if(ticker){values.push(ticker);filter=" AND c.ticker=$2"}
+ const q=await pool.query("SELECT o.id,o.side,o.order_type,o.quantity,o.limit_price,o.status,o.created_at,c.ticker,c.name,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.player_id=$1 AND o.order_type='LIMIT' AND o.status IN ('PENDING','FILLED','CANCELLED','REJECTED','EXPIRED')"+filter+" ORDER BY o.created_at DESC LIMIT 100",values);
+ res.json({orders:q.rows});
+ }catch(e){next(e)}});
+app.delete("/api/orders/:id",db,auth,async(req,res,next)=>{
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const q=await client.query("SELECT o.id,o.side,o.quantity,o.limit_price,o.status,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.id=$1 AND o.player_id=$2 FOR UPDATE OF o",[req.params.id,req.player.id]);
+  if(!q.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"ORDER_NOT_FOUND",message:"注文が見つかりません。"})}
+  const o=q.rows[0];
+  if(o.status!=="PENDING"){await client.query("ROLLBACK");return res.status(409).json({error:"ORDER_NOT_PENDING",message:"この注文はすでに待機中ではありません。"})}
+  let refundJpy=0;
+  if(o.side==="BUY"){
+   const fx=o.currency==="USD"?USDJPY_SIMULATED:1,gross=Math.round(Number(o.limit_price)*Number(o.quantity)*fx*100)/100;
+   refundJpy=gross+Math.round(gross*TRADE_FEE_RATE);
+   await client.query("UPDATE players SET cash_jpy=cash_jpy+$1,updated_at=now() WHERE id=$2",[refundJpy,req.player.id]);
+  }
+  await client.query("UPDATE orders SET status='CANCELLED',updated_at=now() WHERE id=$1",[o.id]);
+  await client.query("COMMIT");
+  res.json({success:true,refundJpy});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}
+});
+async function processLimitOrders(){
+ if(!pool)return;
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201929) AS locked");
+  if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
+  const pending=await client.query("SELECT o.id,o.player_id,o.company_id,o.side,o.quantity,o.limit_price,c.ticker,c.name,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.status='PENDING' AND o.order_type='LIMIT' AND c.is_listed=true ORDER BY o.created_at FOR UPDATE OF o SKIP LOCKED LIMIT 200");
+  for(const o of pending.rows){
+   const quote=await client.query("SELECT price FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[o.company_id]);
+   if(!quote.rowCount)continue;
+   const marketPrice=Number(quote.rows[0].price),limitPrice=Number(o.limit_price);
+   if(o.side==="BUY"?marketPrice>limitPrice:marketPrice<limitPrice)continue;
+   const fillPrice=o.side==="BUY"?Math.min(marketPrice,limitPrice):Math.max(marketPrice,limitPrice);
+   const qty=Number(o.quantity),fx=o.currency==="USD"?USDJPY_SIMULATED:1;
+   const grossNative=fillPrice*qty,feeNative=Math.round(grossNative*TRADE_FEE_RATE*100)/100;
+   const grossJpy=Math.round(grossNative*fx*100)/100,feeJpy=Math.round(grossJpy*TRADE_FEE_RATE);
+   const player=await client.query("SELECT cash_jpy FROM players WHERE id=$1 FOR UPDATE",[o.player_id]);
+   const holding=await client.query("SELECT quantity,average_cost,average_cost_jpy FROM holdings WHERE player_id=$1 AND company_id=$2 FOR UPDATE",[o.player_id,o.company_id]);
+   const held=holding.rowCount?Number(holding.rows[0].quantity):0;
+   if(o.side==="BUY"){
+    const reserveGross=Math.round(limitPrice*qty*fx*100)/100,reserve=reserveGross+Math.round(reserveGross*TRADE_FEE_RATE);
+    const actual=grossJpy+feeJpy,refund=Math.max(0,reserve-actual),oldCost=holding.rowCount?Number(holding.rows[0].average_cost_jpy||Number(holding.rows[0].average_cost)*fx):0;
+    const avg=(held*oldCost+actual)/(held+qty);
+    await client.query("INSERT INTO holdings(player_id,company_id,quantity,average_cost,average_cost_jpy,updated_at) VALUES($1,$2,$3,$4,$5,now()) ON CONFLICT(player_id,company_id) DO UPDATE SET quantity=holdings.quantity+EXCLUDED.quantity,average_cost=EXCLUDED.average_cost,average_cost_jpy=EXCLUDED.average_cost_jpy,updated_at=now()",[o.player_id,o.company_id,qty,avg/fx,avg]);
+    await client.query("UPDATE players SET cash_jpy=cash_jpy+$1,updated_at=now() WHERE id=$2",[refund,o.player_id]);
+   }else{
+    if(held<qty){await client.query("UPDATE orders SET status='REJECTED',updated_at=now() WHERE id=$1",[o.id]);continue}
+    const avg=Number(holding.rows[0].average_cost_jpy||Number(holding.rows[0].average_cost)*fx),net=grossJpy-feeJpy;
+    await client.query("UPDATE holdings SET quantity=quantity-$1,updated_at=now() WHERE player_id=$2 AND company_id=$3",[qty,o.player_id,o.company_id]);
+    await client.query("UPDATE players SET cash_jpy=cash_jpy+$1,updated_at=now() WHERE id=$2",[net,o.player_id]);
+   }
+   const realized=o.side==="SELL"?grossJpy-feeJpy-Number(holding.rows[0].average_cost_jpy||Number(holding.rows[0].average_cost)*fx)*qty:null;
+   await client.query("INSERT INTO trades(player_id,order_id,company_id,side,quantity,price,fee,fx_rate,total_jpy,realized_profit_jpy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",[o.player_id,o.id,o.company_id,o.side,qty,fillPrice,feeNative,fx,grossJpy+(o.side==="BUY"?feeJpy:-feeJpy),realized]);
+   await client.query("UPDATE orders SET status='FILLED',updated_at=now() WHERE id=$1",[o.id]);
+  }
+  await client.query("COMMIT");
+ }catch(e){await client.query("ROLLBACK");console.error("Limit order processing failed:",e.message)}
+ finally{client.release()}
+}
+
 app.post("/api/trade",db,auth,async(req,res,next)=>{
  const client=await pool.connect();
  try{
@@ -75,7 +174,8 @@ app.post("/api/trade",db,auth,async(req,res,next)=>{
    await client.query("INSERT INTO holdings(player_id,company_id,quantity,average_cost,average_cost_jpy,updated_at) VALUES($1,$2,$3,$4,$5,now()) ON CONFLICT(player_id,company_id) DO UPDATE SET quantity=holdings.quantity+EXCLUDED.quantity,average_cost=EXCLUDED.average_cost,average_cost_jpy=EXCLUDED.average_cost_jpy,updated_at=now()",
     [req.player.id,company.id,quantity,avg/fx,avg]);
   }else{
-   if(held<quantity){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_SHARES",message:"売却できる保有株数が足りません。"})}
+   const pendingSell=await client.query("SELECT COALESCE(SUM(quantity),0) AS quantity FROM orders WHERE player_id=$1 AND company_id=$2 AND side='SELL' AND status='PENDING' AND order_type='LIMIT'",[req.player.id,company.id]);
+   if(held-Number(pendingSell.rows[0].quantity)<quantity){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_SHARES",message:"待機中の売り注文分を除くと、売却できる株数が足りません。"})}
    const net=grossJpy-feeJpy,avg=holding.rowCount?Number(holding.rows[0].average_cost_jpy||Number(holding.rows[0].average_cost)*fx):0;
    realized=net-avg*quantity;cash+=net;
    await client.query("UPDATE holdings SET quantity=quantity-$1,updated_at=now() WHERE player_id=$2 AND company_id=$3",[quantity,req.player.id,company.id]);
@@ -244,4 +344,4 @@ async function generateSimulatedNews(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000)});
