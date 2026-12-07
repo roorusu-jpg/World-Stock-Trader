@@ -37,4 +37,36 @@ app.patch("/api/profile",db,auth,async(req,res,next)=>{try{const sets=[],v=[];if
 app.patch("/api/tutorial",db,auth,async(req,res,next)=>{try{const status={completed:Boolean(req.body.completed),skipped:Boolean(req.body.skipped)};const q=await pool.query("UPDATE players SET tutorial_status=$1::jsonb,updated_at=now() WHERE id=$2 RETURNING tutorial_status",[JSON.stringify(status),req.player.id]);res.json({tutorialStatus:q.rows[0].tutorial_status})}catch(e){next(e)}});
 app.get("/api/leaderboard",db,async(req,res,next)=>{try{const q=await pool.query("SELECT display_name,avatar_key,cash_jpy,created_at FROM players ORDER BY cash_jpy DESC,created_at ASC LIMIT 50");res.json({players:q.rows})}catch(e){next(e)}});
 app.use((e,req,res,next)=>{console.error(e);res.status(500).json({error:"INTERNAL_ERROR",message:"サーバーでエラーが発生しました。"})});
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message))});
+
+async function updateSimulatedMarket(){
+ if(!pool)return;
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201926) AS locked");
+  if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
+  await client.query(`
+   WITH latest AS (
+    SELECT DISTINCT ON (company_id) company_id,price
+    FROM market_quotes ORDER BY company_id,quoted_at DESC
+   ), movement AS (
+    SELECT c.id, GREATEST(
+      CASE WHEN c.currency='JPY' THEN 1 ELSE 0.1 END,
+      ROUND((l.price * (1
+       + (random()-0.5)*0.006
+       + LEAST(0.0015,GREATEST(-0.0015,COALESCE((c.metadata->'fundamentals'->>'growth_rate')::numeric,0)*0.00004))
+      ))::numeric,2)
+    ) AS next_price,
+    l.price AS old_price
+    FROM companies c JOIN latest l ON l.company_id=c.id
+    WHERE c.is_fictional=true AND c.is_listed=true
+   )
+   INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source)
+   SELECT id,now(),next_price,old_price,(100+floor(random()*9900))::bigint,'SIMULATED'
+   FROM movement
+  `);
+  await client.query("COMMIT");
+ }catch(e){await client.query("ROLLBACK");console.error("Simulated market update failed:",e.message)}
+ finally{client.release()}
+}
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000)});
