@@ -192,22 +192,44 @@ async function generateSimulatedNews(){
   await client.query("BEGIN");
   const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201928) AS locked");
   if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
-  if(Math.random()<0.22){
-   const market=Math.random()<0.5?"JP":"US",positive=Math.random()<0.5,pct=Number((0.25+Math.random()*0.55).toFixed(2))*(positive?1:-1);
-   const title=(market==="JP"?"日本市場：":"米国市場：")+(positive?"景況感の改善期待で株価が上昇":"先行きへの警戒感で株価が下落");
-   const body=(market==="JP"?"日本市場":"米国市場")+"で"+(positive?"景気・企業活動への期待が高まり":"先行きへの警戒感が強まり")+"、市場全体に"+(positive?"買い":"売り")+"の動きが広がりました。";
+  if(Math.random()<0.28){
+   const market=Math.random()<0.5?"JP":"US",positive=Math.random()<0.5;
+   const events=positive?[
+    ["景気回復","景気回復への期待が高まり、企業活動や消費の改善が見込まれています。",0.35,0.85],
+    ["金利動向","金融政策への安心感から、株式市場に資金が向かいやすくなっています。",0.2,0.65],
+    ["為替動向","為替の安定を受け、企業業績の見通しに安心感が広がっています。",0.2,0.6]
+   ]:[
+    ["景気後退懸念","景気減速への警戒が強まり、企業業績や消費への影響が懸念されています。",0.35,0.9],
+    ["金利上昇","金利上昇への警戒から、株式市場で慎重な売買が広がっています。",0.25,0.7],
+    ["為替急変","為替相場の急な変動を受け、企業業績の先行きに不透明感が出ています。",0.2,0.65]
+   ];
+   const ev=events[Math.floor(Math.random()*events.length)],pct=Number((ev[2]+Math.random()*(ev[3]-ev[2])).toFixed(2))*(positive?1:-1);
+   const title=(market==="JP"?"日本市場：":"米国市場：")+ev[0]+(positive?"への期待が広がる":"への懸念が強まる");
    await client.query("WITH latest AS (SELECT DISTINCT ON(q.company_id) q.company_id,q.price FROM market_quotes q JOIN companies c ON c.id=q.company_id WHERE c.market=$1 AND c.is_fictional=true AND c.is_listed=true ORDER BY q.company_id,q.quoted_at DESC) INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) SELECT l.company_id,now(),GREATEST(CASE WHEN c.currency='JPY' THEN 1 ELSE 0.1 END,ROUND((l.price*(1+$2/100))::numeric,2)),l.price,(1000+floor(random()*30000))::bigint,'NEWS' FROM latest l JOIN companies c ON c.id=l.company_id",[market,pct]);
-   await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES('market',$1,$2,$3::jsonb,now(),now()+interval '7 days')",[title,body,JSON.stringify({market,price_impact_pct:pct})]);
+   await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES('market_macro',$1,$2,$3::jsonb,now(),now()+interval '7 days')",[title,ev[1]+" 対象市場の銘柄全体に影響するゲーム内イベントとして、株価に反映されました。",JSON.stringify({market,category:ev[0],price_impact_pct:pct,impact_level:Math.abs(pct)>=0.6?"大":"小"})]);
   }else{
    const q=await client.query("SELECT c.id,c.ticker,c.name,c.market,c.currency,m.price FROM companies c JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) m ON true WHERE c.is_fictional=true AND c.is_listed=true ORDER BY random() LIMIT 1");
    if(!q.rowCount){await client.query("ROLLBACK");return}
-   const c=q.rows[0],positive=Math.random()<0.5,pct=Number((0.5+Math.random()*2).toFixed(2))*(positive?1:-1);
-   const good=[["新製品の先行予約が好調","新製品への期待が高まり、販売拡大への見方が広がっています。"],["大型案件を受注","大型案件の受注が発表され、今後の売上成長に期待が集まっています。"],["生産効率の改善を発表","生産効率の改善が進み、収益性の向上が期待されています。"],["新市場への参入を発表","新市場への参入計画が明らかになり、成長機会への注目が集まっています。"]];
-   const bad=[["主力製品の発売延期","主力製品の発売延期が発表され、売上計画への影響が懸念されています。"],["原材料コストの上昇","原材料コストの上昇が続き、利益率への影響が心配されています。"],["業績見通しを下方修正","事業環境の変化を受け、会社は業績見通しを慎重な内容に修正しました。"],["主要設備の稼働停止","設備トラブルへの対応が続き、生産計画への影響が懸念されています。"]];
-   const item=(positive?good:bad)[Math.floor(Math.random()*(positive?good:bad).length)],title=c.name+"、"+item[0],body=item[1]+" このゲーム内ニュースを受け、"+c.name+"の株価に変動が反映されました。";
+   const c=q.rows[0],positive=Math.random()<0.5;
+   const good=[
+    ["新製品","新製品の先行予約が好調","新製品への期待が高まり、販売拡大への見方が広がっています。",0.7,2.2],
+    ["技術開発","新技術の開発に成功","新技術の開発成果を発表し、将来の競争力向上に期待が集まっています。",1.0,2.8],
+    ["大型契約","大型案件を受注","大型案件の受注が発表され、今後の売上成長に期待が集まっています。",1.0,3.0],
+    ["業務提携","大手企業との業務提携を発表","事業拡大に向けた業務提携を発表し、相乗効果が期待されています。",0.8,2.4],
+    ["決算","好決算を発表","売上高と利益が市場予想を上回る内容となり、業績への期待が高まっています。",1.2,3.5]
+   ];
+   const bad=[
+    ["リコール","主力製品のリコールを発表","品質確認のため主力製品のリコールを発表し、対応費用や販売への影響が懸念されています。",1.0,3.0],
+    ["不祥事","社内管理体制に問題が判明","社内管理体制の問題が明らかになり、信頼回復に向けた対応が課題となっています。",1.2,3.5],
+    ["業績","決算が市場予想を下回る","売上高と利益が市場予想を下回り、今後の業績に慎重な見方が広がっています。",1.0,3.0],
+    ["生産","主要設備の稼働停止","設備トラブルへの対応が続き、生産計画への影響が懸念されています。",0.8,2.5],
+    ["コスト","原材料コストが上昇","原材料コストの上昇が続き、利益率への影響が心配されています。",0.6,2.0]
+   ];
+   const ev=(positive?good:bad)[Math.floor(Math.random()*(positive?good:bad).length)],pct=Number((ev[3]+Math.random()*(ev[4]-ev[3])).toFixed(2))*(positive?1:-1);
+   const title=c.name+"、"+ev[1],body=ev[2]+" このゲーム内ニュースを受け、"+c.name+"の株価に変動が反映されました。";
    const next=Math.max(c.currency==="JPY"?1:0.01,Math.round(Number(c.price)*(1+pct/100)*100)/100);
    await client.query("INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) VALUES($1,now(),$2,$3,$4,'NEWS')",[c.id,next,c.price,Math.floor(1000+Math.random()*30000)]);
-   await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES($1,$2,$3,$4::jsonb,now(),now()+interval '7 days')",[positive?"company_positive":"company_negative",title,body,JSON.stringify({ticker:c.ticker,company_id:c.id,market:c.market,price_impact_pct:pct})]);
+   await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES($1,$2,$3,$4::jsonb,now(),now()+interval '7 days')",[positive?"company_positive":"company_negative",title,body,JSON.stringify({ticker:c.ticker,company_id:c.id,market:c.market,category:ev[0],price_impact_pct:pct,impact_level:Math.abs(pct)>=2?"大":Math.abs(pct)>=1?"中":"小"})]);
   }
   await client.query("COMMIT");console.log("Simulated news generated");
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
