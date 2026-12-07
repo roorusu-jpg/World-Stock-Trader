@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: world-stock-trader
+    runtime: node
+    plan: starter
+    region: singapore
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: TOKEN_PEPPER
+        generateValue: true
