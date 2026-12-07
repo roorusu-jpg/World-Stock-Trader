@@ -46,9 +46,14 @@ async function renderPortfolio(){$("#title").textContent="ポートフォリオ"
 let newsMarket="ALL";
 async function renderNews(){
  $("#title").textContent="ニュース";
- content.innerHTML='<div class="market-wrap"><div class="market-heading"><div><small>SIMULATED MARKET NEWS</small><h2>マーケットニュース</h2><p>架空企業・仮想市場のニュース。ニュースは株価にも反映されます。</p></div></div><div class="market-tabs"><button data-news-market="ALL">すべて</button><button data-news-market="JP">🇯🇵 日本市場</button><button data-news-market="US">🇺🇸 米国市場</button></div><div id="newsList" class="market-wrap"><div class="panel">ニュースを読み込み中…</div></div><p class="market-footnote">ニュースは約5分ごとに自動発生します。決算発表ニュースも表示されます。</p></div>';
+ content.innerHTML='<div class="market-wrap"><div class="market-heading"><div><small>SIMULATED MARKET NEWS</small><h2>マーケットニュース</h2><p>架空企業・仮想市場のニュース。ニュースは株価にも反映されます。</p></div></div><div class="market-tabs"><button data-news-market="ALL">すべて</button><button data-news-market="JP">🇯🇵 日本市場</button><button data-news-market="US">🇺🇸 米国市場</button></div><div id="newsFlash"></div><div id="newsList" class="market-wrap"><div class="panel">ニュースを読み込み中…</div></div><p class="market-footnote">ニュースは約5分ごとに自動発生します。決算発表ニュースも表示されます。</p></div>';
  document.querySelectorAll("[data-news-market]").forEach(b=>{b.classList.toggle("active",b.dataset.newsMarket===newsMarket);b.onclick=()=>{newsMarket=b.dataset.newsMarket;renderNews()}});
  try{const d=await api("/api/news"+(newsMarket==="ALL"?"":"?market="+newsMarket)),list=$("#newsList");
+ 
+ const important=d.news.filter(n=>{const pct=Math.abs(Number(n.impact?.price_impact_pct||0));return pct>=2||(n.event_type==="market_macro"&&pct>=0.6)||["不祥事","リコール"].includes(n.impact?.category)}).slice(0,3);
+ const flash=$("#newsFlash");
+ flash.innerHTML=important.length?'<section class="news-breaking"><div class="breaking-heading"><span class="breaking-pulse"></span><b>重要ニュース速報</b><small>株価に大きな影響を与えるニュース</small></div>'+important.map(n=>'<div class="breaking-item"><div><span class="breaking-tag">速報</span><b>'+escapeHtml(n.title)+'</b><p>'+escapeHtml(n.body)+'</p></div><div class="breaking-side"><strong class="'+(Number(n.impact?.price_impact_pct)>0?"up":"down")+'">'+(Number(n.impact?.price_impact_pct)>0?"+":"")+Number(n.impact?.price_impact_pct||0).toFixed(2)+'%</strong>'+(n.ticker?'<button class="btn alt" data-flash-ticker="'+escapeHtml(n.ticker)+'">企業詳細</button>':'')+'</div></div>').join("")+'</section>':'';
+ document.querySelectorAll("[data-flash-ticker]").forEach(b=>b.onclick=()=>renderCompanyDetail(b.dataset.flashTicker));
  if(!d.news.length){list.innerHTML='<div class="panel"><h3>まだニュースはありません</h3><p>ゲーム内ニュースが発生すると、ここに表示されます。</p></div>';return}
  list.innerHTML=d.news.map(n=>{
   const impact=Number(n.impact?.price_impact_pct||0),valid=Number.isFinite(impact)&&impact!==0;
@@ -56,7 +61,8 @@ async function renderNews(){
   const kind=n.impact?.category||(n.event_type==="earnings"?"決算":n.event_type==="market_macro"?"市場ニュース":n.event_type==="market"?"市場全体":n.event_type==="company_positive"?"企業ニュース（好材料）":n.event_type==="company_negative"?"企業ニュース（悪材料）":"ニュース");
   const level=n.impact?.impact_level||(valid?(Math.abs(impact)>=2?"大":Math.abs(impact)>=1?"中":"小"):"—");
   const impactText=valid?(impact>0?"+":"")+impact.toFixed(2)+"%":n.event_type==="earnings"?"決算反応":"—";
-  return '<article class="panel news-card"><div class="news-meta"><span>'+escapeHtml(kind)+' ・ '+escapeHtml(label)+'</span><time>'+new Date(n.created_at).toLocaleString("ja-JP")+'</time></div><h3>'+escapeHtml(n.title)+'</h3><p>'+escapeHtml(n.body)+'</p><div class="news-impact"><span class="impact-level">影響度：'+escapeHtml(level)+'</span><b class="'+(impact>0?"up":impact<0?"down":"")+'">'+escapeHtml(impactText)+'</b>'+(n.ticker?'<button class="btn alt" data-news-ticker="'+escapeHtml(n.ticker)+'">企業詳細を見る</button>':'')+'</div></article>'
+  const isImportant=Math.abs(impact)>=2||(n.event_type==="market_macro"&&Math.abs(impact)>=0.6)||["不祥事","リコール"].includes(n.impact?.category);
+  return '<article class="panel news-card"><div class="news-meta"><span>'+escapeHtml(kind)+' ・ '+escapeHtml(label)+'</span><time>'+new Date(n.created_at).toLocaleString("ja-JP")+'</time></div><h3>'+(isImportant?'<span class="breaking-tag">速報</span> ':'')+escapeHtml(n.title)+'</h3><p>'+escapeHtml(n.body)+'</p><div class="news-impact"><span class="impact-level">影響度：'+escapeHtml(level)+'</span><b class="'+(impact>0?"up":impact<0?"down":"")+'">'+escapeHtml(impactText)+'</b>'+(n.ticker?'<button class="btn alt" data-news-ticker="'+escapeHtml(n.ticker)+'">企業詳細を見る</button>':'')+'</div></article>'
  }).join("");
  document.querySelectorAll("[data-news-ticker]").forEach(b=>b.onclick=()=>renderCompanyDetail(b.dataset.newsTicker));
  }catch(e){$("#newsList").innerHTML='<div class="panel"><p>ニュースを読み込めませんでした：'+escapeHtml(e.message)+'</p></div>'}
