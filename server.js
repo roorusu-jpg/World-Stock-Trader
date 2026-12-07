@@ -110,7 +110,7 @@ async function processLimitOrders(){
   await client.query("BEGIN");
   const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201929) AS locked");
   if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
-  const pending=await client.query("SELECT o.id,o.player_id,o.company_id,o.side,o.quantity,o.limit_price,c.ticker,c.name,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.status='PENDING' AND o.order_type='LIMIT' AND c.is_listed=true ORDER BY o.created_at FOR UPDATE OF o SKIP LOCKED LIMIT 200");
+  const pending=await client.query("SELECT o.id,o.player_id,o.company_id,o.side,o.quantity,o.limit_price,c.ticker,c.name,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.status='PENDING' AND o.order_type='LIMIT' AND c.is_listed=true ORDER BY o.created_at LIMIT 200 FOR UPDATE OF o SKIP LOCKED");
   for(const o of pending.rows){
    const quote=await client.query("SELECT price FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[o.company_id]);
    if(!quote.rowCount)continue;
