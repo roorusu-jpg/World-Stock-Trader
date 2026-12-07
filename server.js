@@ -32,7 +32,7 @@ async function seedCompanyMaster(){
 app.get("/api/health",async(req,res)=>{try{if(!pool)return res.status(503).json({ok:false,database:"not_configured"});await pool.query("SELECT 1");res.json({ok:true,database:"connected"})}catch(e){res.status(503).json({ok:false,database:"unavailable"})}});
 app.post("/api/players",db,async(req,res,next)=>{try{const n=String(req.body.displayName||"").trim().replace(/\s+/g," "),a=req.body.avatarKey||"candlestick-chart",th=req.body.themeKey||"midnight-green",aa=["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"],tt=["midnight-green","blue-purple","light-gray","black-gold"];if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});if(!aa.includes(a)||!tt.includes(th))return res.status(400).json({error:"INVALID_PROFILE"});const token=crypto.randomBytes(32).toString("base64url");const q=await pool.query("INSERT INTO players(display_name,avatar_key,theme_key,access_token_hash) VALUES($1,$2,$3,$4) RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",[n,a,th,hash(token)]);res.status(201).json({player:q.rows[0],token})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.get("/api/companies",db,async(req,res,next)=>{try{const market=["JP","US"].includes(req.query.market)?req.query.market:null;const exchange=String(req.query.exchange||"").slice(0,30);const q=String(req.query.q||"").trim().slice(0,80);const sort=["name","price_asc","price_desc","change_desc","change_asc","volume_desc"].includes(req.query.sort)?req.query.sort:"name";const limit=Math.min(Math.max(Number(req.query.limit)||100,1),300);const values=[];const where=["c.is_listed=true"];if(market){values.push(market);where.push("c.market=$"+values.length)}if(exchange){values.push(exchange);where.push("c.exchange=$"+values.length)}if(q){values.push("%"+q+"%");where.push("(c.name ILIKE $"+values.length+" OR c.ticker ILIKE $"+values.length+" OR COALESCE(c.sector,'') ILIKE $"+values.length+")")}values.push(limit);const order={name:"c.name ASC",price_asc:"mq.price ASC NULLS LAST",price_desc:"mq.price DESC NULLS LAST",change_desc:"change_pct DESC NULLS LAST",change_asc:"change_pct ASC NULLS LAST",volume_desc:"mq.volume DESC NULLS LAST"}[sort];const sql="SELECT c.id,c.ticker,c.name,c.market,c.exchange,c.sector,c.is_fictional,c.currency,mq.price,mq.previous_close,mq.volume,mq.quoted_at,mq.source,CASE WHEN mq.previous_close>0 THEN ROUND(((mq.price-mq.previous_close)/mq.previous_close*100)::numeric,2) ELSE NULL END AS change_pct FROM companies c LEFT JOIN LATERAL (SELECT price,previous_close,volume,quoted_at,source FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE "+where.join(" AND ")+" ORDER BY "+order+" LIMIT $"+values.length;const result=await pool.query(sql,values);res.json({companies:result.rows,count:result.rowCount})}catch(e){next(e)}});
-app.get("/api/companies/:ticker",db,async(req,res,next)=>{try{const ticker=String(req.params.ticker||"").slice(0,24);const c=await pool.query("SELECT id,ticker,name,market,exchange,sector,currency,metadata FROM companies WHERE ticker=$1 AND is_listed=true AND is_fictional=true",[ticker]);if(!c.rowCount)return res.status(404).json({error:"COMPANY_NOT_FOUND"});const company=c.rows[0];const [quote,reports]=await Promise.all([pool.query("SELECT price,previous_close,volume,quoted_at FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[company.id]),pool.query("SELECT fiscal_year,fiscal_quarter,revenue,operating_income,net_income,total_assets,total_debt,employees,eps,dividend_per_share,guidance,published_at FROM company_financial_reports WHERE company_id=$1 ORDER BY fiscal_year DESC,fiscal_quarter DESC LIMIT 8",[company.id])]);res.json({company,quote:quote.rows[0]||null,fundamentals:company.metadata.fundamentals||{},reports:reports.rows})}catch(e){next(e)}});
+app.get("/api/companies/:ticker",db,async(req,res,next)=>{try{const ticker=String(req.params.ticker||"").slice(0,24);const c=await pool.query("SELECT id,ticker,name,market,exchange,sector,currency,metadata FROM companies WHERE ticker=$1 AND is_listed=true AND is_fictional=true",[ticker]);if(!c.rowCount)return res.status(404).json({error:"COMPANY_NOT_FOUND"});const company=c.rows[0];const [quote,reports]=await Promise.all([pool.query("SELECT price,previous_close,volume,quoted_at FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[company.id]),pool.query("SELECT fiscal_year,fiscal_quarter,revenue,operating_income,net_income,total_assets,total_debt,employees,eps,dividend_per_share,guidance,published_at,market_impact_pct FROM company_financial_reports WHERE company_id=$1 AND published_at<=now() ORDER BY fiscal_year DESC,fiscal_quarter DESC LIMIT 8",[company.id])]);res.json({company,quote:quote.rows[0]||null,fundamentals:company.metadata.fundamentals||{},reports:reports.rows})}catch(e){next(e)}});
 app.get("/api/me",db,auth,async(req,res)=>{const [h,t]=await Promise.all([pool.query("SELECT h.quantity,h.average_cost,c.ticker,c.name,c.market,c.currency FROM holdings h JOIN companies c ON c.id=h.company_id WHERE h.player_id=$1 AND h.quantity>0 ORDER BY c.name LIMIT 100",[req.player.id]),pool.query("SELECT COUNT(*)::int AS count FROM trades WHERE player_id=$1",[req.player.id])]);res.json({player:req.player,holdings:h.rows,tradeCount:t.rows[0].count})});
 app.patch("/api/profile",db,auth,async(req,res,next)=>{try{const sets=[],v=[];if(req.body.displayName!==undefined){const n=String(req.body.displayName).trim().replace(/\s+/g," ");if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});v.push(n);sets.push("display_name=$"+v.length)}if(req.body.avatarKey!==undefined){if(!["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"].includes(req.body.avatarKey))return res.status(400).json({error:"INVALID_AVATAR"});v.push(req.body.avatarKey);sets.push("avatar_key=$"+v.length)}if(req.body.themeKey!==undefined){if(!["midnight-green","blue-purple","light-gray","black-gold"].includes(req.body.themeKey))return res.status(400).json({error:"INVALID_THEME"});v.push(req.body.themeKey);sets.push("theme_key=$"+v.length)}if(!sets.length)return res.status(400).json({error:"NO_CHANGES"});sets.push("updated_at=now()");v.push(req.player.id);const q=await pool.query("UPDATE players SET "+sets.join(",")+" WHERE id=$"+v.length+" RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",v);res.json({player:q.rows[0]})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.patch("/api/tutorial",db,auth,async(req,res,next)=>{try{const status={completed:Boolean(req.body.completed),skipped:Boolean(req.body.skipped)};const q=await pool.query("UPDATE players SET tutorial_status=$1::jsonb,updated_at=now() WHERE id=$2 RETURNING tutorial_status",[JSON.stringify(status),req.player.id]);res.json({tutorialStatus:q.rows[0].tutorial_status})}catch(e){next(e)}});
@@ -70,4 +70,58 @@ async function updateSimulatedMarket(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated market update failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000)});
+
+async function applyEarningsImpacts(){
+ if(!pool)return;
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201927) AS locked");
+  if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
+  const due=await client.query(`
+   SELECT r.id,r.company_id,r.fiscal_year,r.fiscal_quarter,r.revenue,r.net_income,
+          c.ticker,c.name,c.currency,
+          (SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) AS current_price,
+          (SELECT p.revenue FROM company_financial_reports p
+            WHERE p.company_id=r.company_id
+              AND (p.fiscal_year<r.fiscal_year OR (p.fiscal_year=r.fiscal_year AND p.fiscal_quarter<r.fiscal_quarter))
+            ORDER BY p.fiscal_year DESC,p.fiscal_quarter DESC LIMIT 1) AS previous_revenue,
+          (SELECT p.net_income FROM company_financial_reports p
+            WHERE p.company_id=r.company_id
+              AND (p.fiscal_year<r.fiscal_year OR (p.fiscal_year=r.fiscal_year AND p.fiscal_quarter<r.fiscal_quarter))
+            ORDER BY p.fiscal_year DESC,p.fiscal_quarter DESC LIMIT 1) AS previous_net_income
+   FROM company_financial_reports r
+   JOIN companies c ON c.id=r.company_id
+   WHERE r.published_at<=now() AND r.market_impact_applied_at IS NULL
+   ORDER BY r.published_at,r.company_id
+   LIMIT 100
+   FOR UPDATE OF r SKIP LOCKED
+  `);
+  for(const r of due.rows){
+   const revBase=Math.max(Math.abs(Number(r.previous_revenue||0)),1);
+   const profitBase=Math.max(Math.abs(Number(r.previous_net_income||0)),1);
+   const revGrowth=r.previous_revenue===null?0:(Number(r.revenue)-Number(r.previous_revenue))/revBase;
+   const profitGrowth=r.previous_net_income===null?0:(Number(r.net_income)-Number(r.previous_net_income))/profitBase;
+   let impact=Math.max(-5,Math.min(5,(revGrowth*0.4+profitGrowth*0.6)*12));
+   if(r.previous_revenue===null&&r.previous_net_income===null)impact=0;
+   impact=Math.round(impact*1000)/1000;
+   if(r.current_price!==null){
+    const oldPrice=Number(r.current_price);
+    const nextPrice=Math.max(r.currency==="JPY"?1:0.01,Math.round(oldPrice*(1+impact/100)*100)/100);
+    await client.query(
+     "INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) VALUES($1,now(),$2,$3,$4,'EARNINGS')",
+     [r.company_id,nextPrice,oldPrice,Math.floor(5000+Math.random()*45000)]
+    );
+   }
+   await client.query("UPDATE company_financial_reports SET market_impact_pct=$1,market_impact_applied_at=now() WHERE id=$2",[impact,r.id]);
+   await client.query(
+    "INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES('earnings',$1,$2,$3::jsonb,now(),now()+interval '7 days')",
+    [r.ticker+" 決算発表",r.name+" の "+r.fiscal_year+"年第"+r.fiscal_quarter+"四半期決算が発表されました。業績の変化を受けて株価が反応しました。",JSON.stringify({ticker:r.ticker,company_id:r.company_id,price_impact_pct:impact})]
+   );
+  }
+  await client.query("COMMIT");
+  if(due.rowCount)console.log("Earnings impacts applied:",due.rowCount);
+ }catch(e){await client.query("ROLLBACK");console.error("Earnings impact update failed:",e.message)}
+ finally{client.release()}
+}
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000)});
