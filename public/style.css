@@ -33,3 +33,5 @@
 @media(max-width:520px){.company-chart-panel{padding:12px}.chart-heading>b{font-size:16px}.chart-periods{gap:5px}.chart-periods button{padding:7px 9px}}
 
 .chart-type-switch{display:flex;gap:7px;margin:0 0 12px}.chart-type-switch button{border:1px solid var(--line);background:transparent;color:var(--text);border-radius:8px;padding:7px 12px;font-size:12px;cursor:pointer}.chart-type-switch button.active{background:var(--accent);color:white;border-color:var(--accent)}
+
+.company-price-chart{width:100%;min-height:240px;overflow:visible;padding-bottom:8px}.chart-scroll{width:100%;overflow-x:auto;overflow-y:visible;padding-bottom:12px}.price-svg{display:block;width:100%;min-width:520px;height:auto;overflow:visible}
