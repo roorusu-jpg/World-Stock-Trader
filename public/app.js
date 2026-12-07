@@ -56,7 +56,7 @@ function renderCompanyDetail(ticker){
     const hd=await api("/api/companies/"+encodeURIComponent(c.ticker)+"/history?period="+period),rows=hd.history||[];
     if(!rows.length){target.innerHTML='<div class="chart-empty">この期間の株価履歴はまだありません。<br>株価が更新されるとグラフに記録されます。</div>';$("#chartSummary").textContent="データなし";return}
     const values=rows.map(x=>Number(x.price)).filter(Number.isFinite),min=Math.min(...values),max=Math.max(...values),pad=(max-min)*.14||Math.max(max*.02,.01),lo=Math.max(0,min-pad),hi=max+pad;
-    const W=760,H=250,L=76,R=18,T=18,B=34,innerW=W-L-R,innerH=H-T-B;
+    const W=760,H=290,L=88,R=18,T=20,B=58,innerW=W-L-R,innerH=H-T-B;
     const pts=rows.map((x,i)=>({x:L+(rows.length===1?innerW/2:i/(rows.length-1)*innerW),y:T+(hi-Number(x.price))/(hi-lo)*innerH,p:Number(x.price),t:new Date(x.quoted_at)}));
     const path=pts.map((p,i)=>(i?"L":"M")+p.x.toFixed(1)+","+p.y.toFixed(1)).join(" ");
     const grid=[0,.25,.5,.75,1].map(v=>{const y=T+v*innerH,val=hi-v*(hi-lo);return '<line x1="'+L+'" y1="'+y+'" x2="'+(W-R)+'" y2="'+y+'" class="chart-gridline"/><text x="'+(L-9)+'" y="'+(y+4)+'" text-anchor="end" class="chart-axis-label">'+escapeHtml(formatStockPrice(val,c.currency))+'</text>'}).join("");
