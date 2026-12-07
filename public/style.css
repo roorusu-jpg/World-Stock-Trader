@@ -37,3 +37,5 @@
 .company-price-chart{width:100%;min-height:240px;overflow:visible;padding-bottom:8px}.chart-scroll{width:100%;overflow-x:auto;overflow-y:visible;padding-bottom:12px}.price-svg{display:block;width:100%;min-width:520px;height:auto;overflow:visible}
 
 .chart-candle-info{margin:10px 0 14px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);font-size:12px;line-height:1.7}.chart-candle-info>b{display:block;margin-bottom:7px}.candle-values{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.candle-values span{display:flex;flex-direction:column;color:var(--muted);font-size:11px}.candle-values strong{color:var(--text);font-size:13px;font-variant-numeric:tabular-nums}.candle-item.selected rect:not(.candle-hit){stroke-width:2.5}.candle-item.selected .candle-hit{fill:var(--accent);opacity:.08}@media(max-width:520px){.candle-values{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.volume-bar{fill:var(--accent);opacity:.58;stroke:var(--accent);stroke-width:.5}
