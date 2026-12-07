@@ -1,7 +1,7 @@
 const $=s=>document.querySelector(s),content=$("#content"),tokenKey="wst_access_token",cacheKey="wst_profile_cache";let player=null,avatar="candlestick-chart",theme="midnight-green";
 const avatars=[["candlestick-chart","📈"],["chart-no-axes-combined","📊"],["landmark","🏛️"],["wallet","👛"],["coins","🪙"],["globe","🌐"],["trophy","🏆"],["rocket","🚀"]],themes=[["midnight-green","ダークグリーン"],["blue-purple","ブルー / パープル"],["light-gray","ホワイト / グレー"],["black-gold","ブラック / ゴールド"]];
 const titles={home:"ホーム",market:"株式市場",portfolio:"ポートフォリオ",news:"ニュース",ranking:"ランキング",profile:"プロフィール設定"};
-const compactNum=n=>{const v=Number(n||0),a=Math.abs(v);if(a>=1e12)return (v/1e12).toFixed(1).replace(/\\.0$/,"")+"兆";if(a>=1e8)return (v/1e8).toFixed(1).replace(/\\.0$/,"")+"億";if(a>=1e4)return (v/1e4).toFixed(1).replace(/\\.0$/,"")+"万";return new Intl.NumberFormat("ja-JP",{maximumFractionDigits:0}).format(v)};
+const compactNum=n=>{const v=Number(n||0),a=Math.abs(v);if(a>=1e12)return (v/1e12).toFixed(1).replace(/\.0$/,"")+"兆";if(a>=1e8)return (v/1e8).toFixed(1).replace(/\.0$/,"")+"億";if(a>=1e4)return (v/1e4).toFixed(1).replace(/\.0$/,"")+"万";return new Intl.NumberFormat("ja-JP",{maximumFractionDigits:0}).format(v)};
 const money=n=>"¥"+compactNum(n);
 function toast(s){const e=$("#toast");e.textContent=s;e.classList.add("show");setTimeout(()=>e.classList.remove("show"),2400)}
 function tok(){return localStorage.getItem(tokenKey)}
