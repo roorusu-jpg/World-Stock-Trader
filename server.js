@@ -33,6 +33,62 @@ app.get("/api/health",async(req,res)=>{try{if(!pool)return res.status(503).json(
 app.post("/api/players",db,async(req,res,next)=>{try{const n=String(req.body.displayName||"").trim().replace(/\s+/g," "),a=req.body.avatarKey||"candlestick-chart",th=req.body.themeKey||"midnight-green",aa=["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"],tt=["midnight-green","blue-purple","light-gray","black-gold"];if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});if(!aa.includes(a)||!tt.includes(th))return res.status(400).json({error:"INVALID_PROFILE"});const token=crypto.randomBytes(32).toString("base64url");const q=await pool.query("INSERT INTO players(display_name,avatar_key,theme_key,access_token_hash) VALUES($1,$2,$3,$4) RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",[n,a,th,hash(token)]);res.status(201).json({player:q.rows[0],token})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.get("/api/companies",db,async(req,res,next)=>{try{const market=["JP","US"].includes(req.query.market)?req.query.market:null;const exchange=String(req.query.exchange||"").slice(0,30);const q=String(req.query.q||"").trim().slice(0,80);const sort=["name","price_asc","price_desc","change_desc","change_asc","volume_desc"].includes(req.query.sort)?req.query.sort:"name";const limit=Math.min(Math.max(Number(req.query.limit)||100,1),300);const values=[];const where=["c.is_listed=true"];if(market){values.push(market);where.push("c.market=$"+values.length)}if(exchange){values.push(exchange);where.push("c.exchange=$"+values.length)}if(q){values.push("%"+q+"%");where.push("(c.name ILIKE $"+values.length+" OR c.ticker ILIKE $"+values.length+" OR COALESCE(c.sector,'') ILIKE $"+values.length+")")}values.push(limit);const order={name:"c.name ASC",price_asc:"mq.price ASC NULLS LAST",price_desc:"mq.price DESC NULLS LAST",change_desc:"change_pct DESC NULLS LAST",change_asc:"change_pct ASC NULLS LAST",volume_desc:"mq.volume DESC NULLS LAST"}[sort];const sql="SELECT c.id,c.ticker,c.name,c.market,c.exchange,c.sector,c.is_fictional,c.currency,mq.price,mq.previous_close,mq.volume,mq.quoted_at,mq.source,CASE WHEN mq.previous_close>0 THEN ROUND(((mq.price-mq.previous_close)/mq.previous_close*100)::numeric,2) ELSE NULL END AS change_pct FROM companies c LEFT JOIN LATERAL (SELECT price,previous_close,volume,quoted_at,source FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE "+where.join(" AND ")+" ORDER BY "+order+" LIMIT $"+values.length;const result=await pool.query(sql,values);res.json({companies:result.rows,count:result.rowCount})}catch(e){next(e)}});
 app.get("/api/companies/:ticker",db,async(req,res,next)=>{try{const ticker=String(req.params.ticker||"").slice(0,24);const c=await pool.query("SELECT id,ticker,name,market,exchange,sector,currency,metadata FROM companies WHERE ticker=$1 AND is_listed=true AND is_fictional=true",[ticker]);if(!c.rowCount)return res.status(404).json({error:"COMPANY_NOT_FOUND"});const company=c.rows[0];const [quote,reports]=await Promise.all([pool.query("SELECT price,previous_close,volume,quoted_at FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[company.id]),pool.query("SELECT fiscal_year,fiscal_quarter,revenue,operating_income,net_income,total_assets,total_debt,employees,eps,dividend_per_share,guidance,published_at,market_impact_pct FROM company_financial_reports WHERE company_id=$1 AND published_at<=now() ORDER BY fiscal_year DESC,fiscal_quarter DESC LIMIT 8",[company.id])]);res.json({company,quote:quote.rows[0]||null,fundamentals:company.metadata.fundamentals||{},reports:reports.rows})}catch(e){next(e)}});
+
+const USDJPY_SIMULATED=150;
+const TRADE_FEE_RATE=0.001;
+app.post("/api/trade",db,auth,async(req,res,next)=>{
+ const client=await pool.connect();
+ try{
+  const ticker=String(req.body.ticker||"").trim().toUpperCase();
+  const side=String(req.body.side||"").toUpperCase();
+  const quantity=Number(req.body.quantity);
+  if(!/^[A-Z0-9.-]{1,24}$/.test(ticker)||!["BUY","SELL"].includes(side)||!Number.isSafeInteger(quantity)||quantity<1||quantity>1000000)
+   return res.status(400).json({error:"INVALID_ORDER",message:"銘柄または株数を確認してください。"});
+  await client.query("BEGIN");
+  const p=await client.query("SELECT id,cash_jpy FROM players WHERE id=$1 FOR UPDATE",[req.player.id]);
+  if(!p.rowCount)throw new Error("PLAYER_NOT_FOUND");
+  const c=await client.query("SELECT id,ticker,name,currency FROM companies WHERE ticker=$1 AND is_listed=true AND is_fictional=true FOR SHARE",[ticker]);
+  if(!c.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"COMPANY_NOT_FOUND",message:"銘柄が見つかりません。"})}
+  const company=c.rows[0],quote=await client.query("SELECT price FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[company.id]);
+  if(!quote.rowCount){await client.query("ROLLBACK");return res.status(409).json({error:"NO_QUOTE",message:"現在この銘柄の株価を取得できません。"})}
+  const price=Number(quote.rows[0].price),fx=company.currency==="USD"?USDJPY_SIMULATED:1;
+  const grossNative=price*quantity,feeNative=Math.round(grossNative*TRADE_FEE_RATE*100)/100;
+  const grossJpy=Math.round(grossNative*fx*100)/100,feeJpy=Math.round(grossJpy*TRADE_FEE_RATE);
+  const holding=await client.query("SELECT quantity,average_cost,average_cost_jpy FROM holdings WHERE player_id=$1 AND company_id=$2 FOR UPDATE",[req.player.id,company.id]);
+  const held=holding.rowCount?Number(holding.rows[0].quantity):0;
+  let cash=Number(p.rows[0].cash_jpy),realized=null;
+  if(side==="BUY"){
+   const debit=grossJpy+feeJpy;
+   if(cash<debit){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_CASH",message:"現金残高が足りません。"})}
+   cash-=debit;
+   const oldCost=holding.rowCount?Number(holding.rows[0].average_cost_jpy||Number(holding.rows[0].average_cost)*fx):0;
+   const avg=(held*oldCost+debit)/(held+quantity);
+   await client.query("INSERT INTO holdings(player_id,company_id,quantity,average_cost,average_cost_jpy,updated_at) VALUES($1,$2,$3,$4,$5,now()) ON CONFLICT(player_id,company_id) DO UPDATE SET quantity=holdings.quantity+EXCLUDED.quantity,average_cost=EXCLUDED.average_cost,average_cost_jpy=EXCLUDED.average_cost_jpy,updated_at=now()",
+    [req.player.id,company.id,quantity,avg/fx,avg]);
+  }else{
+   if(held<quantity){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_SHARES",message:"売却できる保有株数が足りません。"})}
+   const net=grossJpy-feeJpy,avg=holding.rowCount?Number(holding.rows[0].average_cost_jpy||Number(holding.rows[0].average_cost)*fx):0;
+   realized=net-avg*quantity;cash+=net;
+   await client.query("UPDATE holdings SET quantity=quantity-$1,updated_at=now() WHERE player_id=$2 AND company_id=$3",[quantity,req.player.id,company.id]);
+  }
+  const order=await client.query("INSERT INTO orders(player_id,company_id,side,order_type,quantity,status) VALUES($1,$2,$3,'MARKET',$4,'FILLED') RETURNING id",[req.player.id,company.id,side,quantity]);
+  await client.query("INSERT INTO trades(player_id,order_id,company_id,side,quantity,price,fee,fx_rate,total_jpy,realized_profit_jpy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+   [req.player.id,order.rows[0].id,company.id,side,quantity,price,feeNative,fx,grossJpy+feeJpy*(side==="BUY"?1:-1),realized]);
+  await client.query("UPDATE players SET cash_jpy=$1,updated_at=now() WHERE id=$2",[Math.round(cash),req.player.id]);
+  await client.query("COMMIT");
+  res.json({success:true,side,ticker,companyName:company.name,quantity,price,currency:company.currency,fxRate:fx,grossJpy,feeJpy,cashJpy:Math.round(cash),realizedProfitJpy:realized});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}
+});
+app.get("/api/portfolio",db,auth,async(req,res,next)=>{try{
+ const [p,h,t]=await Promise.all([
+  pool.query("SELECT cash_jpy FROM players WHERE id=$1",[req.player.id]),
+  pool.query("SELECT c.ticker,c.name,c.market,c.currency,h.quantity,h.average_cost_jpy,COALESCE(q.price,0) AS price,COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END AS current_value_jpy,(COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END-h.average_cost_jpy)*h.quantity AS unrealized_profit_jpy FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE h.player_id=$1 AND h.quantity>0 ORDER BY current_value_jpy DESC",[req.player.id,USDJPY_SIMULATED]),
+  pool.query("SELECT t.side,t.quantity,t.price,t.fee,t.fx_rate,t.total_jpy,t.realized_profit_jpy,t.executed_at,c.ticker,c.name,c.currency FROM trades t JOIN companies c ON c.id=t.company_id WHERE t.player_id=$1 ORDER BY t.executed_at DESC LIMIT 100",[req.player.id])
+ ]);
+ const holdings=h.rows.map(x=>({...x,average_cost_jpy:Number(x.average_cost_jpy),market_value_jpy:Number(x.current_value_jpy),unrealized_profit_jpy:Number(x.unrealized_profit_jpy)}));
+ const stockValue=holdings.reduce((a,x)=>a+x.market_value_jpy,0),cash=Number(p.rows[0]?.cash_jpy||0);
+ res.json({cashJpy:cash,stockValueJpy:Math.round(stockValue),totalAssetsJpy:Math.round(cash+stockValue),unrealizedProfitJpy:Math.round(holdings.reduce((a,x)=>a+x.unrealized_profit_jpy,0)),holdings,trades:t.rows,usdJpy:USDJPY_SIMULATED,feeRate:TRADE_FEE_RATE});
+ }catch(e){next(e)}});
 app.get("/api/me",db,auth,async(req,res)=>{const [h,t]=await Promise.all([pool.query("SELECT h.quantity,h.average_cost,c.ticker,c.name,c.market,c.currency FROM holdings h JOIN companies c ON c.id=h.company_id WHERE h.player_id=$1 AND h.quantity>0 ORDER BY c.name LIMIT 100",[req.player.id]),pool.query("SELECT COUNT(*)::int AS count FROM trades WHERE player_id=$1",[req.player.id])]);res.json({player:req.player,holdings:h.rows,tradeCount:t.rows[0].count})});
 app.patch("/api/profile",db,auth,async(req,res,next)=>{try{const sets=[],v=[];if(req.body.displayName!==undefined){const n=String(req.body.displayName).trim().replace(/\s+/g," ");if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});v.push(n);sets.push("display_name=$"+v.length)}if(req.body.avatarKey!==undefined){if(!["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"].includes(req.body.avatarKey))return res.status(400).json({error:"INVALID_AVATAR"});v.push(req.body.avatarKey);sets.push("avatar_key=$"+v.length)}if(req.body.themeKey!==undefined){if(!["midnight-green","blue-purple","light-gray","black-gold"].includes(req.body.themeKey))return res.status(400).json({error:"INVALID_THEME"});v.push(req.body.themeKey);sets.push("theme_key=$"+v.length)}if(!sets.length)return res.status(400).json({error:"NO_CHANGES"});sets.push("updated_at=now()");v.push(req.player.id);const q=await pool.query("UPDATE players SET "+sets.join(",")+" WHERE id=$"+v.length+" RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",v);res.json({player:q.rows[0]})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.patch("/api/tutorial",db,auth,async(req,res,next)=>{try{const status={completed:Boolean(req.body.completed),skipped:Boolean(req.body.skipped)};const q=await pool.query("UPDATE players SET tutorial_status=$1::jsonb,updated_at=now() WHERE id=$2 RETURNING tutorial_status",[JSON.stringify(status),req.player.id]);res.json({tutorialStatus:q.rows[0].tutorial_status})}catch(e){next(e)}});
