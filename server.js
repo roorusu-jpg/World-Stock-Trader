@@ -16,7 +16,7 @@ async function seedCompanyMaster(){
  if((counts.JP||0)<300){try{
   const raw=await fetchText("https://raw.githubusercontent.com/skr-works/ticker-master-japan/refs/heads/main/data/master.csv");
   const parseRow=line=>{const out=[];let value="",quoted=false;for(let i=0;i<line.length;i++){const ch=line[i];if(ch==='"'){if(quoted&&line[i+1]==='"'){value+='"';i++}else quoted=!quoted}else if(ch===","&&!quoted){out.push(value);value=""}else value+=ch}out.push(value);return out};
-  const lines=raw.replace(/^\\uFEFF/,"").trim().split(/\\r?\\n/).slice(1);
+  const lines=raw.trim().split(String.fromCharCode(10)).map(line=>line.replace(String.fromCharCode(13),"")).slice(1);
   const jp=lines.map(line=>{const [code,name,sector]=parseRow(line);if(!/^[0-9A-Z]{4}$/i.test(String(code||"").trim())||!String(name||"").trim())return null;if(/ETF|ETN|REIT|リート|投資法人|上場投資信託|インフラファンド|優先株|優先出資証券/i.test(String(name)))return null;return {ticker:String(code).trim(),name:String(name).trim(),market:"JP",exchange:"東証（区分確認中）",sector:String(sector||"").trim()||null,currency:"JPY",metadata:{source:"Japan Stock Master CSV (JPX-derived)",source_url:"https://github.com/skr-works/ticker-master-japan",source_as_of:"2026-05-31",market_segment:"pending_verification",instrument_type:"common_stock",imported_at:new Date().toISOString()}}}).filter(Boolean).sort((a,b)=>a.ticker.localeCompare(b.ticker));
   const selected=jp.slice(0,300);if(selected.length<300)throw new Error("Japan stock master returned only "+selected.length+" eligible rows");await insert(selected);console.log("Japan company master imported",selected.length,"(market segments pending verification)");
  }catch(e){console.error("Japan company import skipped:",e.message)}}
