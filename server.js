@@ -93,6 +93,12 @@ app.get("/api/me",db,auth,async(req,res)=>{const [h,t]=await Promise.all([pool.q
 app.patch("/api/profile",db,auth,async(req,res,next)=>{try{const sets=[],v=[];if(req.body.displayName!==undefined){const n=String(req.body.displayName).trim().replace(/\s+/g," ");if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});v.push(n);sets.push("display_name=$"+v.length)}if(req.body.avatarKey!==undefined){if(!["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"].includes(req.body.avatarKey))return res.status(400).json({error:"INVALID_AVATAR"});v.push(req.body.avatarKey);sets.push("avatar_key=$"+v.length)}if(req.body.themeKey!==undefined){if(!["midnight-green","blue-purple","light-gray","black-gold"].includes(req.body.themeKey))return res.status(400).json({error:"INVALID_THEME"});v.push(req.body.themeKey);sets.push("theme_key=$"+v.length)}if(!sets.length)return res.status(400).json({error:"NO_CHANGES"});sets.push("updated_at=now()");v.push(req.player.id);const q=await pool.query("UPDATE players SET "+sets.join(",")+" WHERE id=$"+v.length+" RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",v);res.json({player:q.rows[0]})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.patch("/api/tutorial",db,auth,async(req,res,next)=>{try{const status={completed:Boolean(req.body.completed),skipped:Boolean(req.body.skipped)};const q=await pool.query("UPDATE players SET tutorial_status=$1::jsonb,updated_at=now() WHERE id=$2 RETURNING tutorial_status",[JSON.stringify(status),req.player.id]);res.json({tutorialStatus:q.rows[0].tutorial_status})}catch(e){next(e)}});
 app.get("/api/leaderboard",db,async(req,res,next)=>{try{const q=await pool.query("SELECT display_name,avatar_key,cash_jpy,created_at FROM players ORDER BY cash_jpy DESC,created_at ASC LIMIT 50");res.json({players:q.rows})}catch(e){next(e)}});
+app.get("/api/news",db,async(req,res,next)=>{try{
+ const market=["JP","US"].includes(req.query.market)?req.query.market:null,values=[];
+ const where=market?(values.push(market),"WHERE (c.market=$1 OR e.impact->>'market'=$1)"):"";
+ const q=await pool.query("SELECT e.id,e.event_type,e.title,e.body,e.impact,e.starts_at,e.ends_at,e.created_at,c.ticker,c.name AS company_name,c.market AS company_market FROM global_market_events e LEFT JOIN companies c ON c.ticker=e.impact->>'ticker' "+where+" ORDER BY e.created_at DESC LIMIT 100",values);
+ res.json({news:q.rows});
+ }catch(e){next(e)}});
 app.use((e,req,res,next)=>{console.error(e);res.status(500).json({error:"INTERNAL_ERROR",message:"サーバーでエラーが発生しました。"})});
 
 async function updateSimulatedMarket(){
@@ -180,4 +186,31 @@ async function applyEarningsImpacts(){
  }catch(e){await client.query("ROLLBACK");console.error("Earnings impact update failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000)});
+async function generateSimulatedNews(){
+ if(!pool)return;const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201928) AS locked");
+  if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
+  if(Math.random()<0.22){
+   const market=Math.random()<0.5?"JP":"US",positive=Math.random()<0.5,pct=Number((0.25+Math.random()*0.55).toFixed(2))*(positive?1:-1);
+   const title=(market==="JP"?"日本市場：":"米国市場：")+(positive?"景況感の改善期待で株価が上昇":"先行きへの警戒感で株価が下落");
+   const body=(market==="JP"?"日本市場":"米国市場")+"で"+(positive?"景気・企業活動への期待が高まり":"先行きへの警戒感が強まり")+"、市場全体に"+(positive?"買い":"売り")+"の動きが広がりました。";
+   await client.query("WITH latest AS (SELECT DISTINCT ON(q.company_id) q.company_id,q.price FROM market_quotes q JOIN companies c ON c.id=q.company_id WHERE c.market=$1 AND c.is_fictional=true AND c.is_listed=true ORDER BY q.company_id,q.quoted_at DESC) INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) SELECT l.company_id,now(),GREATEST(CASE WHEN c.currency='JPY' THEN 1 ELSE 0.1 END,ROUND((l.price*(1+$2/100))::numeric,2)),l.price,(1000+floor(random()*30000))::bigint,'NEWS' FROM latest l JOIN companies c ON c.id=l.company_id",[market,pct]);
+   await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES('market',$1,$2,$3::jsonb,now(),now()+interval '7 days')",[title,body,JSON.stringify({market,price_impact_pct:pct})]);
+  }else{
+   const q=await client.query("SELECT c.id,c.ticker,c.name,c.market,c.currency,m.price FROM companies c JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) m ON true WHERE c.is_fictional=true AND c.is_listed=true ORDER BY random() LIMIT 1");
+   if(!q.rowCount){await client.query("ROLLBACK");return}
+   const c=q.rows[0],positive=Math.random()<0.5,pct=Number((0.5+Math.random()*2).toFixed(2))*(positive?1:-1);
+   const good=[["新製品の先行予約が好調","新製品への期待が高まり、販売拡大への見方が広がっています。"],["大型案件を受注","大型案件の受注が発表され、今後の売上成長に期待が集まっています。"],["生産効率の改善を発表","生産効率の改善が進み、収益性の向上が期待されています。"],["新市場への参入を発表","新市場への参入計画が明らかになり、成長機会への注目が集まっています。"]];
+   const bad=[["主力製品の発売延期","主力製品の発売延期が発表され、売上計画への影響が懸念されています。"],["原材料コストの上昇","原材料コストの上昇が続き、利益率への影響が心配されています。"],["業績見通しを下方修正","事業環境の変化を受け、会社は業績見通しを慎重な内容に修正しました。"],["主要設備の稼働停止","設備トラブルへの対応が続き、生産計画への影響が懸念されています。"]];
+   const item=(positive?good:bad)[Math.floor(Math.random()*(positive?good:bad).length)],title=c.name+"、"+item[0],body=item[1]+" このゲーム内ニュースを受け、"+c.name+"の株価に変動が反映されました。";
+   const next=Math.max(c.currency==="JPY"?1:0.01,Math.round(Number(c.price)*(1+pct/100)*100)/100);
+   await client.query("INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) VALUES($1,now(),$2,$3,$4,'NEWS')",[c.id,next,c.price,Math.floor(1000+Math.random()*30000)]);
+   await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES($1,$2,$3,$4::jsonb,now(),now()+interval '7 days')",[positive?"company_positive":"company_negative",title,body,JSON.stringify({ticker:c.ticker,company_id:c.id,market:c.market,price_impact_pct:pct})]);
+  }
+  await client.query("COMMIT");console.log("Simulated news generated");
+ }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
+ finally{client.release()}
+}
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000)});
