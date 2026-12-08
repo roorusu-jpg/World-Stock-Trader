@@ -46,3 +46,5 @@
 .limit-order-row>div{display:flex;flex-direction:column;gap:3px;min-width:0}
 .limit-order-row small{color:var(--muted);font-size:12px}
 .limit-order-row .btn{flex-shrink:0;padding:6px 10px;font-size:12px}
+
+.news-search{width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text);font:inherit;font-size:13px}.news-search::placeholder{color:var(--muted)}
