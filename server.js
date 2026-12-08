@@ -534,7 +534,43 @@ app.post("/api/metals/trade",db,auth,async(req,res,next)=>{const client=await po
 app.get("/api/me",db,auth,async(req,res)=>{const [h,t]=await Promise.all([pool.query("SELECT h.quantity,h.average_cost,c.ticker,c.name,c.market,c.currency FROM holdings h JOIN companies c ON c.id=h.company_id WHERE h.player_id=$1 AND h.quantity>0 ORDER BY c.name LIMIT 100",[req.player.id]),pool.query("SELECT COUNT(*)::int AS count FROM trades WHERE player_id=$1",[req.player.id])]);res.json({player:req.player,holdings:h.rows,tradeCount:t.rows[0].count})});
 app.patch("/api/profile",db,auth,async(req,res,next)=>{try{const sets=[],v=[];if(req.body.displayName!==undefined){const n=String(req.body.displayName).trim().replace(/\s+/g," ");if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});v.push(n);sets.push("display_name=$"+v.length)}if(req.body.avatarKey!==undefined){if(!["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"].includes(req.body.avatarKey))return res.status(400).json({error:"INVALID_AVATAR"});v.push(req.body.avatarKey);sets.push("avatar_key=$"+v.length)}if(req.body.themeKey!==undefined){if(!["midnight-green","blue-purple","light-gray","black-gold"].includes(req.body.themeKey))return res.status(400).json({error:"INVALID_THEME"});v.push(req.body.themeKey);sets.push("theme_key=$"+v.length)}if(!sets.length)return res.status(400).json({error:"NO_CHANGES"});sets.push("updated_at=now()");v.push(req.player.id);const q=await pool.query("UPDATE players SET "+sets.join(",")+" WHERE id=$"+v.length+" RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",v);res.json({player:q.rows[0]})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.patch("/api/tutorial",db,auth,async(req,res,next)=>{try{const status={completed:Boolean(req.body.completed),skipped:Boolean(req.body.skipped)};const q=await pool.query("UPDATE players SET tutorial_status=$1::jsonb,updated_at=now() WHERE id=$2 RETURNING tutorial_status",[JSON.stringify(status),req.player.id]);res.json({tutorialStatus:q.rows[0].tutorial_status})}catch(e){next(e)}});
-app.get("/api/leaderboard",db,async(req,res,next)=>{try{const q=await pool.query("SELECT display_name,avatar_key,cash_jpy,created_at FROM players ORDER BY cash_jpy DESC,created_at ASC LIMIT 50");res.json({players:q.rows})}catch(e){next(e)}});
+app.get("/api/leaderboard",db,async(req,res,next)=>{try{
+ await metalSchemaReady;await bankSchemaReady;
+ const bearer=String(req.headers.authorization||"");
+ const token=bearer.startsWith("Bearer ")?bearer.slice(7):"";
+ let currentPlayerId=null;
+ if(token){const mine=await pool.query("SELECT id FROM players WHERE access_token_hash=$1",[hash(token)]);currentPlayerId=mine.rows[0]?.id||null}
+ const q=await pool.query(`
+ WITH valuations AS (
+  SELECT p.id,p.display_name,p.avatar_key,p.created_at,
+   (p.cash_jpy
+    +COALESCE((SELECT SUM(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)
+      FROM holdings h JOIN companies c ON c.id=h.company_id
+      LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true
+      WHERE h.player_id=p.id AND h.quantity>0),0)
+    +COALESCE((SELECT SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END*$3)))
+      FROM credit_positions cp JOIN companies cc ON cc.id=cp.company_id
+      LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=cc.id ORDER BY quoted_at DESC LIMIT 1) cq ON true
+      WHERE cp.player_id=p.id AND cp.status='OPEN'),0)
+    +COALESCE((SELECT SUM(mh.quantity*(mq.ask_jpy_g+mq.bid_jpy_g)/2)
+      FROM metal_holdings mh JOIN metal_quotes mq ON mq.symbol=mh.symbol
+      WHERE mh.player_id=p.id AND mh.quantity>0),0)
+    -COALESCE((SELECT SUM(bl.principal_jpy+CASE WHEN now()>bl.due_at
+       THEN ROUND(bl.principal_jpy*bl.annual_interest_rate*bl.term_days/365+bl.principal_jpy*bl.annual_interest_rate*2*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.due_at))/86400)/365)
+       ELSE ROUND(bl.principal_jpy*bl.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.borrowed_at)))/31536000) END)
+      FROM bank_loans bl WHERE bl.player_id=p.id AND bl.status IN ('ACTIVE','OVERDUE')),0)
+   )::bigint AS total_assets_jpy
+  FROM players p
+ ), ranked AS (
+  SELECT *,ROW_NUMBER() OVER(ORDER BY total_assets_jpy DESC,created_at ASC) AS rank
+  FROM valuations
+ )
+ SELECT id,display_name,avatar_key,created_at,total_assets_jpy,rank
+ FROM ranked WHERE rank<=50 OR id=$1::uuid
+ ORDER BY rank
+ `,[currentPlayerId,USDJPY_RATE,TRADE_FEE_RATE]);
+ res.json({players:q.rows,currentPlayerId,metric:"total_assets"});
+ }catch(e){next(e)}});
 app.get("/api/dividends",db,auth,async(req,res,next)=>{try{
  const [summary,history,upcoming]=await Promise.all([
   pool.query("SELECT COALESCE(SUM(amount_jpy),0)::bigint AS total_jpy,COUNT(*)::int AS payment_count,MAX(paid_at) AS last_paid_at FROM dividend_payments WHERE player_id=$1",[req.player.id]),
