@@ -161,6 +161,26 @@ async function processStopOrders(){
  finally{client.release()}
 }
 
+
+async function processCreditMaturities(){
+ if(!pool)return;
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201932) AS locked");
+  if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
+  const pending=await client.query("SELECT cp.*,c.ticker,c.name AS company_name,c.currency,mq.price AS market_price FROM credit_positions cp JOIN companies c ON c.id=cp.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE cp.status='OPEN' ORDER BY cp.due_at LIMIT 200 FOR UPDATE OF cp SKIP LOCKED");
+  for(const p of pending.rows){
+   if(p.market_price===null)continue;
+   const price=Number(p.market_price),fx=p.currency==="USD"?USDJPY_RATE:1,qty=Number(p.quantity),value=Math.round(price*qty*fx),borrowed=Number(p.borrowed_jpy),collateral=Number(p.collateral_jpy),elapsed=Math.max(0,Date.now()-new Date(p.opened_at).getTime()),interest=Math.round(borrowed*Number(p.annual_interest_rate)*elapsed/(365*24*60*60*1000)),fee=Math.round(value*TRADE_FEE_RATE),ratio=value>0?(collateral+value-borrowed-interest-fee)/value:0;
+   const reason=new Date(p.due_at)<=new Date()?"MATURITY":ratio<=0.25?"MAINTENANCE":null;
+   if(reason)await settleCreditPosition(client,p,price,fx,reason);
+  }
+  await client.query("COMMIT");
+ }catch(e){await client.query("ROLLBACK");console.error("Credit position monitoring failed:",e.message)}
+ finally{client.release()}
+}
+
 async function processDividends(){
  if(!pool)return;
  const client=await pool.connect();
@@ -243,6 +263,68 @@ async function processLimitOrders(){
  }catch(e){await client.query("ROLLBACK");console.error("Limit order processing failed:",e.message)}
  finally{client.release()}
 }
+
+
+async function settleCreditPosition(client,position,marketPrice,fx,reason){
+ const qty=Number(position.quantity),collateral=Number(position.collateral_jpy),borrowed=Number(position.borrowed_jpy),openedFee=Number(position.opening_fee_jpy);
+ const elapsed=Math.max(0,Date.now()-new Date(position.opened_at).getTime());
+ const interest=Math.round(borrowed*Number(position.annual_interest_rate)*elapsed/(365*24*60*60*1000));
+ const gross=Math.round(marketPrice*qty*fx),closeFee=Math.round(gross*TRADE_FEE_RATE);
+ const returned=Math.max(0,collateral+gross-borrowed-interest-closeFee);
+ const profit=returned-collateral-openedFee;
+ await client.query("UPDATE players SET cash_jpy=cash_jpy+$1,updated_at=now() WHERE id=$2",[returned,position.player_id]);
+ await client.query("UPDATE credit_positions SET status=$1,closed_at=now(),close_price=$2,close_fx_rate=$3,closing_fee_jpy=$4,interest_paid_jpy=$5,returned_collateral_jpy=$6,realized_profit_jpy=$7,close_reason=$8 WHERE id=$9",
+  [reason==="USER_CLOSE"?"CLOSED":"FORCED_CLOSED",marketPrice,fx,closeFee,interest,returned,profit,reason,position.id]);
+ if(reason!=="USER_CLOSE"){
+  await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES('credit_forced_close',$1,$2,$3::jsonb,now(),now()+interval '7 days')",
+   ["信用建玉を強制決済",position.company_name+"の信用建玉が"+(reason==="MATURITY"?"返済期限到来":"委託保証金維持率の低下")+"により自動決済されました。",JSON.stringify({ticker:position.ticker,category:"信用取引",close_reason:reason})]);
+ }
+ return {returnedCollateralJpy:returned,realizedProfitJpy:profit,interestPaidJpy:interest,closingFeeJpy:closeFee,closePrice:marketPrice};
+}
+app.post("/api/credit/open",db,auth,async(req,res,next)=>{
+ const client=await pool.connect();
+ try{
+  const ticker=String(req.body.ticker||"").trim().toUpperCase(),quantity=Number(req.body.quantity);
+  if(!/^[A-Z0-9.-]{1,24}$/.test(ticker)||!Number.isSafeInteger(quantity)||quantity<1||quantity>1000000)return res.status(400).json({error:"INVALID_CREDIT_ORDER",message:"銘柄と株数を確認してください。"});
+  await client.query("BEGIN");
+  const player=await client.query("SELECT id,cash_jpy FROM players WHERE id=$1 FOR UPDATE",[req.player.id]);
+  const company=await client.query("SELECT id,ticker,name,currency FROM companies WHERE ticker=$1 AND is_listed=true AND is_fictional=true FOR SHARE",[ticker]);
+  if(!player.rowCount||!company.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"COMPANY_NOT_FOUND",message:"銘柄が見つかりません。"})}
+  const c=company.rows[0],quote=await client.query("SELECT price FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[c.id]);
+  if(!quote.rowCount){await client.query("ROLLBACK");return res.status(409).json({error:"QUOTE_UNAVAILABLE",message:"現在の株価を取得できません。"})}
+  const price=Number(quote.rows[0].price),fx=c.currency==="USD"?USDJPY_RATE:1,notional=Math.round(price*quantity*fx),collateral=Math.round(notional*0.5),borrowed=notional-collateral,fee=Math.round(notional*TRADE_FEE_RATE),required=collateral+fee,cash=Number(player.rows[0].cash_jpy);
+  if(cash<required){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_MARGIN",message:"必要な保証金と手数料に対して現金残高が足りません。"})}
+  await client.query("UPDATE players SET cash_jpy=cash_jpy-$1,updated_at=now() WHERE id=$2",[required,req.player.id]);
+  const created=await client.query("INSERT INTO credit_positions(player_id,company_id,quantity,entry_price,entry_fx_rate,collateral_jpy,borrowed_jpy,opening_fee_jpy,annual_interest_rate,due_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,0.03,now()+interval '30 days') RETURNING id,quantity,entry_price,collateral_jpy,borrowed_jpy,opening_fee_jpy,opened_at,due_at",
+   [req.player.id,c.id,quantity,price,fx,collateral,borrowed,fee]);
+  await client.query("COMMIT");
+  res.status(201).json({success:true,position:created.rows[0],requiredCashJpy:required,leverage:2,annualInterestRate:0.03});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}
+});
+app.get("/api/credit",db,auth,async(req,res,next)=>{
+ try{
+  const q=await pool.query("SELECT cp.*,c.ticker,c.name,c.currency,mq.price AS market_price FROM credit_positions cp JOIN companies c ON c.id=cp.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE cp.player_id=$1 ORDER BY cp.opened_at DESC LIMIT 100",[req.player.id]);
+  const positions=q.rows.map(p=>{
+   const fx=p.currency==="USD"?USDJPY_RATE:1,price=Number(p.market_price||p.entry_price),qty=Number(p.quantity),collateral=Number(p.collateral_jpy),borrowed=Number(p.borrowed_jpy),elapsed=Math.max(0,Date.now()-new Date(p.opened_at).getTime()),interest=Math.round(borrowed*Number(p.annual_interest_rate)*elapsed/(365*24*60*60*1000)),value=Math.round(price*qty*fx),closeFee=Math.round(value*TRADE_FEE_RATE),equity=Math.max(0,collateral+value-borrowed-interest-closeFee);
+   return {...p,current_value_jpy:value,accrued_interest_jpy:interest,estimated_return_jpy:equity,unrealized_profit_jpy:equity-collateral-Number(p.opening_fee_jpy),maintenance_ratio:value>0?(collateral+value-borrowed-interest-closeFee)/value:0};
+  });
+  res.json({positions,usdJpy:USDJPY_RATE,usdJpyDate:USDJPY_RATE_DATE,leverage:2,annualInterestRate:0.03,maintenanceRatio:0.25,termDays:30});
+ }catch(e){next(e)}
+});
+app.post("/api/credit/:id/close",db,auth,async(req,res,next)=>{
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  await client.query("SELECT id FROM players WHERE id=$1 FOR UPDATE",[req.player.id]);
+  const q=await client.query("SELECT cp.*,c.ticker,c.name AS company_name,c.currency FROM credit_positions cp JOIN companies c ON c.id=cp.company_id WHERE cp.id=$1 AND cp.player_id=$2 AND cp.status='OPEN' FOR UPDATE OF cp",[req.params.id,req.player.id]);
+  if(!q.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"CREDIT_POSITION_NOT_FOUND",message:"返済できる信用建玉が見つかりません。"})}
+  const p=q.rows[0],quote=await client.query("SELECT price FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[p.company_id]);
+  if(!quote.rowCount){await client.query("ROLLBACK");return res.status(409).json({error:"QUOTE_UNAVAILABLE",message:"現在の株価を取得できません。"})}
+  const result=await settleCreditPosition(client,p,Number(quote.rows[0].price),p.currency==="USD"?USDJPY_RATE:1,"USER_CLOSE");
+  await client.query("COMMIT");
+  res.json({success:true,...result});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}
+});
 
 app.post("/api/trade",db,auth,async(req,res,next)=>{
  const client=await pool.connect();
@@ -464,4 +546,4 @@ async function generateSimulatedNews(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000)});
