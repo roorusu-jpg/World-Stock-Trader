@@ -155,3 +155,35 @@
 
 .ranking-modes{display:flex;gap:8px;margin:16px 0 4px}.ranking-modes button{border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--text);padding:9px 15px;font:inherit;font-size:12px;cursor:pointer}.ranking-modes button.active{background:var(--accent);border-color:var(--accent);color:#08251a;font-weight:700}@media(max-width:520px){.ranking-modes button{flex:1}}
 .achievement-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}.achievement-card{display:flex;gap:12px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}.achievement-card.locked{opacity:.6}.achievement-icon{font-size:25px}.achievement-card p{margin:6px 0;color:var(--muted);font-size:12px}.achievement-card small{color:var(--accent);font-size:11px}@media(max-width:600px){.achievement-grid{grid-template-columns:1fr}.ranking-modes{flex-wrap:wrap}.ranking-modes button{flex:1}}
+/* Premium World Stock Trader title screen */
+.title-screen{min-height:min(760px,calc(100vh - 190px));display:flex;flex-direction:column;justify-content:center;gap:22px;padding:clamp(12px,3vw,34px) 0}
+.title-screen-art{position:relative;isolation:isolate;overflow:hidden;min-height:clamp(360px,52vw,570px);border:1px solid #b9944d66;border-radius:22px;background:radial-gradient(ellipse at 50% 37%,#17477a 0,#0b2346 36%,#071326 72%);box-shadow:0 24px 70px #0008,inset 0 0 70px #c49a3c16}
+.title-screen-art:before,.title-screen-art:after{content:"";position:absolute;inset:0;pointer-events:none}
+.title-screen-art:before{z-index:-1;background:linear-gradient(90deg,#06101dcc,transparent 40%,transparent 70%,#06101dcc),repeating-linear-gradient(0deg,transparent 0 44px,#a7c9ff0b 45px 46px),repeating-linear-gradient(90deg,transparent 0 64px,#a7c9ff09 65px 66px)}
+.title-screen-art:after{background:linear-gradient(0deg,#06101d 0,transparent 40%,transparent 75%,#06101d55);z-index:2}
+.title-grid{position:absolute;inset:auto 0 0;height:36%;opacity:.2;background:repeating-linear-gradient(90deg,#7aa5d9 0 1px,transparent 1px 48px),repeating-linear-gradient(0deg,#7aa5d9 0 1px,transparent 1px 34px);transform:perspective(220px) rotateX(35deg);transform-origin:bottom}
+.market-ticker{position:absolute;z-index:3;top:18px;left:22px;right:22px;display:flex;gap:clamp(10px,3vw,34px);align-items:center;flex-wrap:wrap;color:#dce8f5;font-size:11px;letter-spacing:1px}
+.market-ticker span{color:#d6b66e;font-weight:700;letter-spacing:2px}.market-ticker b{font-weight:600;color:#a9c1df}.market-ticker i{font-style:normal;color:#51d69b}
+.title-globe{position:absolute;width:min(43vw,340px);aspect-ratio:1;left:50%;top:39%;transform:translate(-50%,-50%);border-radius:50%;border:1px solid #b8d6f3a8;background:radial-gradient(circle at 34% 30%,#4b80b8 0,#1b477a 30%,#0b2447 66%,#07162b 100%);box-shadow:0 0 45px #6ca8e955,inset -25px -20px 50px #020b1c,inset 12px 10px 28px #b9d8ff55}
+.title-globe:before{content:"";position:absolute;inset:7%;border-radius:50%;background:repeating-linear-gradient(0deg,transparent 0 28px,#c5dcf044 29px 30px),repeating-linear-gradient(90deg,transparent 0 40px,#c5dcf033 41px 42px);clip-path:circle(50%)}
+.globe-long{position:absolute;inset:0;border-radius:50%;border:1px solid #d9bd79aa;transform:scaleX(.42);box-shadow:0 0 15px #d9bd7944}
+.globe-lat{position:absolute;inset:23% -1%;border:1px solid #d9bd7977;border-radius:50%;transform:scaleY(.48)}
+.globe-shine{position:absolute;inset:4%;border-radius:50%;background:linear-gradient(125deg,#fff5 0,transparent 32%,transparent 72%,#0008)}
+.title-chart{position:absolute;z-index:1;right:5%;top:28%;width:36%;height:35%;display:flex;align-items:end;gap:4%;opacity:.8}
+.title-chart span{flex:1;background:linear-gradient(180deg,#70aee7,#174d86);border:1px solid #b9d6f455;box-shadow:0 0 18px #6aa9e522}
+.title-chart span:nth-child(1){height:22%}.title-chart span:nth-child(2){height:35%}.title-chart span:nth-child(3){height:31%}.title-chart span:nth-child(4){height:52%}.title-chart span:nth-child(5){height:69%}.title-chart span:nth-child(6){height:92%}
+.title-chart svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.title-chart path{fill:none;stroke:#e8c77d;stroke-width:4;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 6px #d6ae5a)}
+.title-wordmark{position:absolute;z-index:4;left:6%;right:6%;top:55%;transform:translateY(-15%);text-align:center;text-shadow:0 4px 18px #000}
+.title-wordmark small{color:#d7bd80;letter-spacing:clamp(2px,.5vw,5px);font-size:clamp(8px,1vw,11px)}
+.title-wordmark h1{margin:12px 0 10px;color:#f5f0e5;font-family:Georgia,"Times New Roman",serif;font-size:clamp(42px,8vw,86px);font-weight:500;line-height:.83;letter-spacing:-2px}
+.title-wordmark h1 em{font-style:normal;color:#e5c477}
+.title-rule{display:flex;justify-content:center;align-items:center;gap:14px;color:#d7bd80;font-size:10px;letter-spacing:4px}
+.title-rule span{width:min(18%,100px);height:1px;background:linear-gradient(90deg,transparent,#d7bd80)}
+.title-rule span:last-child{transform:rotate(180deg)}
+.title-screen-bottom{text-align:center}
+.title-screen-bottom p{margin:0 0 17px;color:#d9e2ee;font-family:"Noto Sans JP",sans-serif;letter-spacing:2px;font-size:clamp(13px,2vw,17px)}
+.title-start{min-width:230px;padding:15px 26px!important;border:1px solid #e1c47e!important;border-radius:999px!important;background:linear-gradient(135deg,#d9bd79,#9c7536)!important;color:#101a2a!important;font-weight:800!important;box-shadow:0 8px 28px #c29a4c33}
+.title-start b{margin-left:20px;font-size:18px}
+.title-screen-bottom>small{display:block;margin-top:14px;color:#72849a;font-size:9px;letter-spacing:2px}
+@media(max-width:700px){.title-screen{min-height:calc(100vh - 155px);padding:8px 0}.title-screen-art{min-height:420px;border-radius:15px}.market-ticker{top:14px;left:14px;right:14px;font-size:9px;gap:8px 14px}.title-globe{width:250px;top:37%}.title-chart{top:28%;right:2%;width:40%;height:28%;opacity:.55}.title-wordmark{top:55%;left:3%;right:3%}.title-wordmark h1{font-size:clamp(42px,12vw,68px)}.title-wordmark small{letter-spacing:2px}.title-screen-bottom p{letter-spacing:1px}}
