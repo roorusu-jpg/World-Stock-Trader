@@ -96,6 +96,33 @@ async function ensureBankSchema(){
  await pool.query("CREATE INDEX IF NOT EXISTS bank_loans_player_status_idx ON bank_loans(player_id,status,due_at)");
 }
 
+let achievementSchemaReady=Promise.resolve();
+async function ensureAchievementSchema(){if(!pool)return;
+ await pool.query("CREATE TABLE IF NOT EXISTS player_achievement_unlocks(player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,achievement_key varchar(40) NOT NULL,unlocked_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(player_id,achievement_key))");
+ await pool.query("CREATE TABLE IF NOT EXISTS player_title_settings(player_id uuid PRIMARY KEY REFERENCES players(id) ON DELETE CASCADE,equipped_title varchar(40),updated_at timestamptz NOT NULL DEFAULT now())");
+}
+const ACHIEVEMENTS=[
+ {key:"first_trade",name:"はじめの一歩",description:"初めて株式を売買する",title:"新人トレーダー",kind:"trade",target:1},
+ {key:"trades_10",name:"取引に慣れてきた",description:"株式取引を10回行う",title:"アクティブ投資家",kind:"trade",target:10},
+ {key:"trades_100",name:"百戦錬磨",description:"株式取引を100回行う",title:"ベテラントレーダー",kind:"trade",target:100},
+ {key:"profit_10k",name:"利益の芽",description:"累計利益が1万円に到達する",title:"利益の芽",kind:"profit",target:10000},
+ {key:"profit_100k",name:"利益成長",description:"累計利益が10万円に到達する",title:"利益成長者",kind:"profit",target:100000},
+ {key:"profit_1m",name:"ミリオン達成",description:"累計利益が100万円に到達する",title:"ミリオネア",kind:"profit",target:1000000},
+ {key:"dividend_1",name:"配当デビュー",description:"初めて配当金を受け取る",title:"配当コレクター",kind:"dividend",target:1},
+ {key:"metal_1",name:"メタルデビュー",description:"初めて貴金属を購入する",title:"メタル投資家",kind:"metal",target:1}
+];
+async function unlockAchievements(id){
+ await achievementSchemaReady;
+ const [t,d,m,p]=await Promise.all([
+  pool.query("SELECT COUNT(*)::int n FROM trades WHERE player_id=$1",[id]),
+  pool.query("SELECT COUNT(*)::int n FROM dividend_payments WHERE player_id=$1",[id]),
+  pool.query("SELECT COUNT(*)::int n FROM metal_trades WHERE player_id=$1 AND side='BUY'",[id]),
+  pool.query("SELECT COALESCE(MAX(total_assets_jpy),1000000)::bigint n FROM player_asset_snapshots WHERE player_id=$1",[id])
+ ]);
+ const values={trade:Number(t.rows[0].n),dividend:Number(d.rows[0].n),metal:Number(m.rows[0].n),profit:Number(p.rows[0].n)-1000000};
+ for(const a of ACHIEVEMENTS)if((values[a.kind]||0)>=a.target)await pool.query("INSERT INTO player_achievement_unlocks(player_id,achievement_key) VALUES($1,$2) ON CONFLICT DO NOTHING",[id,a.key]);
+}
+
 const METALS=[{symbol:"XAU",name:"金（ゴールド）"},{symbol:"XAG",name:"銀（シルバー）"},{symbol:"XPT",name:"プラチナ"},{symbol:"XPD",name:"パラジウム"}];
 let metalSchemaReady=Promise.resolve();
 async function ensureMetalSchema(){
@@ -561,38 +588,39 @@ app.get("/api/leaderboard",db,async(req,res,next)=>{try{
  const token=bearer.startsWith("Bearer ")?bearer.slice(7):"";
  let currentPlayerId=null;
  if(token){const mine=await pool.query("SELECT id FROM players WHERE access_token_hash=$1",[hash(token)]);currentPlayerId=mine.rows[0]?.id||null}
- const metric=req.query.metric==="cumulative_profit"?"cumulative_profit":"total_assets";
+ const metrics=["total_assets","cumulative_profit","profit_rate","weekly","monthly"];const metric=metrics.includes(String(req.query.metric))?String(req.query.metric):"total_assets";
  const q=await pool.query(`
  WITH valuations AS (
   SELECT p.id,p.display_name,p.avatar_key,p.created_at,
    (p.cash_jpy
-    +COALESCE((SELECT SUM(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)
-      FROM holdings h JOIN companies c ON c.id=h.company_id
-      LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true
-      WHERE h.player_id=p.id AND h.quantity>0),0)
-    +COALESCE((SELECT SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END*$3)))
-      FROM credit_positions cp JOIN companies cc ON cc.id=cp.company_id
-      LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=cc.id ORDER BY quoted_at DESC LIMIT 1) cq ON true
-      WHERE cp.player_id=p.id AND cp.status='OPEN'),0)
-    +COALESCE((SELECT SUM(mh.quantity*(mq.ask_jpy_g+mq.bid_jpy_g)/2)
-      FROM metal_holdings mh JOIN metal_quotes mq ON mq.symbol=mh.symbol
-      WHERE mh.player_id=p.id AND mh.quantity>0),0)
-    -COALESCE((SELECT SUM(bl.principal_jpy+CASE WHEN now()>bl.due_at
-       THEN ROUND(bl.principal_jpy*bl.annual_interest_rate*bl.term_days/365+bl.principal_jpy*bl.annual_interest_rate*2*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.due_at))/86400)/365)
-       ELSE ROUND(bl.principal_jpy*bl.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.borrowed_at)))/31536000) END)
-      FROM bank_loans bl WHERE bl.player_id=p.id AND bl.status IN ('ACTIVE','OVERDUE')),0)
-   )::bigint AS total_assets_jpy
+    +COALESCE((SELECT SUM(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END) FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE h.player_id=p.id AND h.quantity>0),0)
+    +COALESCE((SELECT SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END*$3))) FROM credit_positions cp JOIN companies cc ON cc.id=cp.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=cc.id ORDER BY quoted_at DESC LIMIT 1) cq ON true WHERE cp.player_id=p.id AND cp.status='OPEN'),0)
+    +COALESCE((SELECT SUM(mh.quantity*(mq.ask_jpy_g+mq.bid_jpy_g)/2) FROM metal_holdings mh JOIN metal_quotes mq ON mq.symbol=mh.symbol WHERE mh.player_id=p.id AND mh.quantity>0),0)
+    -COALESCE((SELECT SUM(bl.principal_jpy+CASE WHEN now()>bl.due_at THEN ROUND(bl.principal_jpy*bl.annual_interest_rate*bl.term_days/365+bl.principal_jpy*bl.annual_interest_rate*2*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.due_at))/86400)/365) ELSE ROUND(bl.principal_jpy*bl.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.borrowed_at)))/31536000) END) FROM bank_loans bl WHERE bl.player_id=p.id AND bl.status IN ('ACTIVE','OVERDUE')),0)
+   )::bigint AS total_assets_jpy FROM players p
+ ), periods AS (
+  SELECT p.id,
+   COALESCE((SELECT s.total_assets_jpy FROM player_asset_snapshots s WHERE s.player_id=p.id AND s.captured_at<CASE WHEN $4='weekly' THEN now()-interval '7 days' ELSE date_trunc('month',now()) END ORDER BY s.captured_at DESC LIMIT 1),(SELECT s.total_assets_jpy FROM player_asset_snapshots s WHERE s.player_id=p.id ORDER BY s.captured_at ASC LIMIT 1),1000000)::bigint AS start_assets,
+   COALESCE((SELECT s.total_assets_jpy FROM player_asset_snapshots s WHERE s.player_id=p.id ORDER BY s.captured_at DESC LIMIT 1),1000000)::bigint AS latest_assets
   FROM players p
  ), ranked AS (
-  SELECT *,CASE WHEN $4='cumulative_profit' THEN total_assets_jpy-1000000 ELSE total_assets_jpy END AS ranking_value,
-   ROW_NUMBER() OVER(ORDER BY (CASE WHEN $4='cumulative_profit' THEN total_assets_jpy-1000000 ELSE total_assets_jpy END) DESC,created_at ASC) AS rank
-  FROM valuations
+  SELECT v.*,CASE WHEN $4='cumulative_profit' THEN v.total_assets_jpy-1000000 WHEN $4='profit_rate' THEN ROUND((v.total_assets_jpy-1000000)::numeric/1000000*10000)/100 WHEN $4 IN ('weekly','monthly') THEN pr.latest_assets-pr.start_assets ELSE v.total_assets_jpy END AS ranking_value,
+   ROW_NUMBER() OVER(ORDER BY CASE WHEN $4='cumulative_profit' THEN v.total_assets_jpy-1000000 WHEN $4='profit_rate' THEN (v.total_assets_jpy-1000000)::numeric/1000000 WHEN $4 IN ('weekly','monthly') THEN pr.latest_assets-pr.start_assets ELSE v.total_assets_jpy END DESC,v.created_at ASC) AS rank
+  FROM valuations v JOIN periods pr ON pr.id=v.id
  )
  SELECT id,display_name,avatar_key,created_at,total_assets_jpy,ranking_value,rank
  FROM ranked WHERE rank<=50 OR id=$1::uuid
  ORDER BY rank
  `,[currentPlayerId,USDJPY_RATE,TRADE_FEE_RATE,metric]);
  res.json({players:q.rows,currentPlayerId,metric});
+ }catch(e){next(e)}});
+app.get("/api/achievements",db,auth,async(req,res,next)=>{try{await achievementSchemaReady;await unlockAchievements(req.player.id);
+ const [u,t]=await Promise.all([pool.query("SELECT achievement_key,unlocked_at FROM player_achievement_unlocks WHERE player_id=$1",[req.player.id]),pool.query("SELECT equipped_title FROM player_title_settings WHERE player_id=$1",[req.player.id])]);
+ res.json({achievements:ACHIEVEMENTS.map(a=>({...a,unlocked:u.rows.some(x=>x.achievement_key===a.key),unlockedAt:u.rows.find(x=>x.achievement_key===a.key)?.unlocked_at||null})),equippedTitle:t.rows[0]?.equipped_title||null});
+ }catch(e){next(e)}});
+app.patch("/api/achievements/title",db,auth,async(req,res,next)=>{try{await achievementSchemaReady;await unlockAchievements(req.player.id);const title=req.body.title===null?null:String(req.body.title||"");
+ if(title){const a=ACHIEVEMENTS.find(x=>x.title===title);if(!a)return res.status(400).json({error:"INVALID_TITLE"});const owns=await pool.query("SELECT 1 FROM player_achievement_unlocks WHERE player_id=$1 AND achievement_key=$2",[req.player.id,a.key]);if(!owns.rowCount)return res.status(403).json({error:"TITLE_NOT_UNLOCKED",message:"この称号はまだ獲得していません。"});}
+ await pool.query("INSERT INTO player_title_settings(player_id,equipped_title) VALUES($1,$2) ON CONFLICT(player_id) DO UPDATE SET equipped_title=EXCLUDED.equipped_title,updated_at=now()",[req.player.id,title]);res.json({success:true,equippedTitle:title||null});
  }catch(e){next(e)}});
 app.get("/api/dividends",db,auth,async(req,res,next)=>{try{
  const [summary,history,upcoming]=await Promise.all([
@@ -764,4 +792,4 @@ async function generateSimulatedNews(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);bankSchemaReady=ensureBankSchema();bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),15000);setInterval(()=>applyEarningsImpacts(),1800000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),1800000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000);metalSchemaReady=ensureMetalSchema();metalSchemaReady.then(()=>initializeUsdJpyRate()).then(()=>refreshMetalQuotes()).catch(e=>console.error("Metal price initialization failed:",e.message));setInterval(()=>metalSchemaReady.then(()=>refreshMetalQuotes()),900000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);bankSchemaReady=ensureBankSchema();achievementSchemaReady=ensureAchievementSchema();achievementSchemaReady.catch(e=>console.error("Achievement schema initialization failed:",e.message));bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),15000);setInterval(()=>applyEarningsImpacts(),1800000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),1800000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000);metalSchemaReady=ensureMetalSchema();metalSchemaReady.then(()=>initializeUsdJpyRate()).then(()=>refreshMetalQuotes()).catch(e=>console.error("Metal price initialization failed:",e.message));setInterval(()=>metalSchemaReady.then(()=>refreshMetalQuotes()),900000)});
