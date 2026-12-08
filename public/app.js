@@ -385,7 +385,13 @@ function renderGlossary(){
 
 const routes={home:renderHome,market:renderMarket,metals:renderMetals,portfolio:renderPortfolio,bank:renderBank,credit:renderCredit,news:renderNews,glossary:renderGlossary,dividends:renderDividends,ranking:renderRanking,profile:renderProfile,tutorial:renderTutorial};
 document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{document.querySelectorAll("[data-page]").forEach(x=>x.classList.remove("active"));b.classList.add("active");routes[b.dataset.page]()});
-async function boot(){
+function renderTitleScreen(){
+ $("#title").textContent="World Stock Trader";
+ $("#user").textContent="GLOBAL MARKET";
+ content.innerHTML='<section class="title-screen"><div class="title-screen-art"><div class="title-grid"></div><div class="market-ticker"><span>GLOBAL MARKET</span><b>JPX <i>▲</i> 38,420.15</b><b>NYSE <i>▲</i> 18,245.60</b><b>NASDAQ <i>▲</i> 16,820.30</b></div><div class="title-globe"><div class="globe-long"></div><div class="globe-lat"></div><div class="globe-shine"></div></div><div class="title-chart"><span></span><span></span><span></span><span></span><span></span><span></span><svg viewBox="0 0 360 130" aria-hidden="true"><path d="M8 112 L65 88 L112 99 L165 55 L215 68 L275 25 L345 7" /></svg></div><div class="title-wordmark"><small>THE GLOBAL FINANCIAL SIMULATION</small><h1><em>World</em><br>Stock Trader</h1><div class="title-rule"><span></span> EST. 2026 <span></span></div></div></div><div class="title-screen-bottom"><p>世界のマーケットを、あなたの手で。</p><button class="btn title-start" id="titleStart">ゲームを始める <b>→</b></button><small>VIRTUAL MONEY ONLY ・ LEARN THE MARKET</small></div></section>';
+ $("#titleStart").onclick=enterGame;
+}
+async function enterGame(){
  if(tok()){
   try{const d=await api("/api/me");cache(d.player);themeApply(d.player.theme_key);renderHome();return}
   catch(e){
@@ -399,4 +405,5 @@ async function boot(){
  }
  renderSetup();
 }
+function boot(){renderTitleScreen()}
 boot();
