@@ -167,6 +167,21 @@ async function processDividends(){
  }catch(e){await client.query("ROLLBACK");console.error("Dividend processing failed:",e.message)}
  finally{client.release()}
 }
+async function captureAssetSnapshots(){
+ if(!pool)return;
+ try{
+  const q=await pool.query(`INSERT INTO player_asset_snapshots(player_id,captured_at,cash_jpy,stock_value_jpy,total_assets_jpy)
+   SELECT p.id,date_trunc('minute',now()),p.cash_jpy,
+    COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN ${USDJPY_SIMULATED} ELSE 1 END)),0)::bigint,
+    (p.cash_jpy+COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN ${USDJPY_SIMULATED} ELSE 1 END)),0))::bigint
+   FROM players p LEFT JOIN holdings h ON h.player_id=p.id AND h.quantity>0
+   LEFT JOIN companies c ON c.id=h.company_id
+   LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true
+   GROUP BY p.id
+   ON CONFLICT(player_id,captured_at) DO UPDATE SET cash_jpy=EXCLUDED.cash_jpy,stock_value_jpy=EXCLUDED.stock_value_jpy,total_assets_jpy=EXCLUDED.total_assets_jpy`);
+  if(q.rowCount)console.log("Asset snapshots captured:",q.rowCount);
+ }catch(e){console.error("Asset snapshot failed:",e.message)}
+}
 async function processLimitOrders(){
  if(!pool)return;
  const client=await pool.connect();
@@ -252,6 +267,18 @@ app.post("/api/trade",db,auth,async(req,res,next)=>{
   res.json({success:true,side,ticker,companyName:company.name,quantity,price,currency:company.currency,fxRate:fx,grossJpy,feeJpy,cashJpy:Math.round(cash),realizedProfitJpy:realized});
  }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}
 });
+app.get("/api/assets/history",db,auth,async(req,res,next)=>{try{
+ const period=String(req.query.period||"1M"),ranges={"1D":"1 day","1W":"7 days","1M":"30 days","3M":"90 days","1Y":"365 days","ALL":"10 years"};
+ if(!ranges[period])return res.status(400).json({error:"INVALID_PERIOD"});
+ await pool.query(`INSERT INTO player_asset_snapshots(player_id,captured_at,cash_jpy,stock_value_jpy,total_assets_jpy)
+  SELECT p.id,date_trunc('minute',now()),p.cash_jpy,COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END)),0)::bigint,
+  (p.cash_jpy+COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END)),0))::bigint
+  FROM players p LEFT JOIN holdings h ON h.player_id=p.id AND h.quantity>0 LEFT JOIN companies c ON c.id=h.company_id
+  LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true
+  WHERE p.id=$1 GROUP BY p.id ON CONFLICT(player_id,captured_at) DO UPDATE SET cash_jpy=EXCLUDED.cash_jpy,stock_value_jpy=EXCLUDED.stock_value_jpy,total_assets_jpy=EXCLUDED.total_assets_jpy`,[req.player.id,USDJPY_SIMULATED]);
+ const q=await pool.query("SELECT captured_at,cash_jpy,stock_value_jpy,total_assets_jpy FROM player_asset_snapshots WHERE player_id=$1 AND captured_at>=now()-$2::interval ORDER BY captured_at ASC LIMIT 1000",[req.player.id,ranges[period]]);
+ res.json({period,history:q.rows});
+ }catch(e){next(e)}});
 app.get("/api/portfolio",db,auth,async(req,res,next)=>{try{
  const [p,h,t]=await Promise.all([
   pool.query("SELECT cash_jpy FROM players WHERE id=$1",[req.player.id]),
@@ -416,4 +443,4 @@ async function generateSimulatedNews(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000)});
