@@ -254,7 +254,58 @@ async function renderCredit(){
  }catch(e){content.innerHTML='<div class="panel"><h2>信用取引を読み込めませんでした</h2><p>'+escapeHtml(e.message)+'</p></div>'}
 }
 
-const routes={home:renderHome,market:renderMarket,metals:renderMetals,portfolio:renderPortfolio,bank:renderBank,credit:renderCredit,news:renderNews,dividends:renderDividends,ranking:renderRanking,profile:renderProfile};
+const glossaryTerms=[
+ {cat:"株式の基本",term:"株式（かぶしき）",en:"Stock",desc:"会社が事業を行うための資金を集める仕組みの一つ。株式を持つことは、その会社の一部を保有することを意味します。このゲームでは架空企業の株式を売買します。"},
+ {cat:"株式の基本",term:"銘柄（めいがら）",en:"Ticker / Listing",desc:"売買できる株式の種類や会社のこと。各企業には識別用のティッカー（銘柄コード）が設定されています。"},
+ {cat:"株式の基本",term:"株価（かぶか）",en:"Share Price",desc:"株式1株あたりの価格。ゲーム内では仮想市場の状況や企業イベントなどに応じて変動します。"},
+ {cat:"株式の基本",term:"時価総額（じかそうがく）",en:"Market Capitalization",desc:"株価に発行済み株式数を掛けた、会社の株式価値の目安です。"},
+ {cat:"株式の基本",term:"配当金（はいとうきん）",en:"Dividend",desc:"会社が利益などの一部を株主に分配するお金。このゲームでは配当対象日に条件を満たす株を保有していると、ゲーム内資金として受け取れます。"},
+ {cat:"株式の基本",term:"権利確定日（けんりかくていび）",en:"Record Date",desc:"配当などを受け取れる株主を確定する基準日。ゲーム内の配当情報に表示される日付を確認します。"},
+ {cat:"注文・売買",term:"成行注文（なりゆきちゅうもん）",en:"Market Order",desc:"価格を指定せず、その時点で成立できる価格で売買する注文です。ゲームでは注文時の市場価格を基準に約定します。"},
+ {cat:"注文・売買",term:"指値注文（さしねちゅうもん）",en:"Limit Order",desc:"買いなら指定価格以下、売りなら指定価格以上での約定を目指す注文です。条件に届くまで待機することがあります。"},
+ {cat:"注文・売買",term:"逆指値注文（ぎゃくさしねちゅうもん）",en:"Stop Order",desc:"指定したトリガー価格に到達したら、成行注文を発動する方式です。価格を保証する注文ではありません。"},
+ {cat:"注文・売買",term:"約定（やくじょう）",en:"Execution / Fill",desc:"注文した売買が成立すること。注文を出しただけでは、まだ約定していない場合があります。"},
+ {cat:"注文・売買",term:"注文中",en:"Open Order",desc:"指値注文などがまだ成立せず、市場で条件成立を待っている状態です。"},
+ {cat:"注文・売買",term:"売買手数料",en:"Trading Fee",desc:"株式の売買時にかかるゲーム内コスト。このゲームの通常の株式売買手数料は約定金額の0.1%です。"},
+ {cat:"注文・売買",term:"出来高（できだか）",en:"Volume",desc:"一定期間に売買が成立した株数。出来高が多いほど、その期間に多くの売買があったことを示します。"},
+ {cat:"損益・資産",term:"ポートフォリオ",en:"Portfolio",desc:"保有している株式や貴金属、現金など、資産の組み合わせをまとめたものです。"},
+ {cat:"損益・資産",term:"平均取得単価",en:"Average Cost",desc:"保有している株を取得したときの1株あたり平均コスト。買い増しなどにより変化します。"},
+ {cat:"損益・資産",term:"評価額（ひょうかがく）",en:"Market Value",desc:"保有数量に現在価格を掛けた、現時点での資産価値の目安です。"},
+ {cat:"損益・資産",term:"含み損益（ふくみそんえき）",en:"Unrealized P/L",desc:"まだ売却していない保有資産について、現在の評価額と取得コストを比べた損益です。価格変動により増減します。"},
+ {cat:"損益・資産",term:"確定損益（かくていそんえき）",en:"Realized P/L",desc:"売却などによって確定した損益です。売買手数料などの扱いはゲーム内の取引記録に反映されます。"},
+ {cat:"損益・資産",term:"累計損益（るいけいそんえき）",en:"Cumulative P/L",desc:"これまでの確定損益・含み損益・配当金などを合算した、ゲーム内での損益指標です。"},
+ {cat:"損益・資産",term:"為替レート（かわせレート）",en:"Exchange Rate",desc:"異なる通貨を交換するときの比率。このゲームでは米国株の円換算などにUSD/JPYを使います。"},
+ {cat:"チャート・分析",term:"始値（はじめね）",en:"Open",desc:"ローソク足が表す期間の最初に成立した価格です。"},
+ {cat:"チャート・分析",term:"高値（たかね）",en:"High",desc:"ローソク足が表す期間中につけた最も高い価格です。"},
+ {cat:"チャート・分析",term:"安値（やすね）",en:"Low",desc:"ローソク足が表す期間中につけた最も低い価格です。"},
+ {cat:"チャート・分析",term:"終値（おわりね）",en:"Close",desc:"ローソク足が表す期間の最後に成立した価格です。"},
+ {cat:"チャート・分析",term:"ローソク足",en:"Candlestick",desc:"一定期間の始値・高値・安値・終値を1本で表すチャートです。実体とヒゲから、その期間の値動きを読み取れます。"},
+ {cat:"チャート・分析",term:"前日比（ぜんじつひ）",en:"Daily Change",desc:"基準となる前日の価格と比べて、株価がどれだけ上がったか・下がったかを示します。"},
+ {cat:"チャート・分析",term:"騰落率（とうらくりつ）",en:"Percentage Change",desc:"価格の変化を割合（%）で表したものです。異なる価格帯の銘柄の値動きを比べるときに使われます。"},
+ {cat:"銀行・信用取引",term:"融資（ゆうし）",en:"Loan",desc:"銀行からゲーム内資金を借りること。借入額に応じて利息が発生し、契約した返済期限までに返済します。"},
+ {cat:"銀行・信用取引",term:"金利（きんり）",en:"Interest Rate",desc:"お金を借りたときに元金とは別に支払う利息の割合。このゲームでは銀行ごとに設定金利が異なります。"},
+ {cat:"銀行・信用取引",term:"返済期限（へんさいきげん）",en:"Maturity Date",desc:"借りたお金を返す期限。期限を過ぎるとゲーム内ルールに基づき延滞扱いとなり、利率が上がります。"},
+ {cat:"銀行・信用取引",term:"信用取引（しんようとりひき）",en:"Margin Trading",desc:"保証金を担保にして、通常の現物取引より大きな金額の取引を行うゲーム内機能です。利益だけでなく損失も大きくなる可能性があります。"},
+ {cat:"銀行・信用取引",term:"保証金（ほしょうきん）",en:"Collateral / Margin",desc:"信用取引を行うために担保として確保する資金です。信用建玉の損失などにより余裕が減ることがあります。"},
+ {cat:"銀行・信用取引",term:"維持率（いじりつ）",en:"Maintenance Ratio",desc:"信用取引の建玉を維持するための資金余力を示す割合です。ゲーム内では維持率が所定の水準以下になると自動決済の対象になります。"},
+ {cat:"市場・経済",term:"業種（ぎょうしゅ）",en:"Sector / Industry",desc:"企業が主にどのような事業を行っているかを分類したもの。例：金融、情報通信、製造、エネルギーなど。"},
+ {cat:"市場・経済",term:"決算（けっさん）",en:"Earnings",desc:"企業の一定期間の売上や利益などの経営成績をまとめたもの。ゲーム内の決算ニュースは架空企業の業績イベントです。"},
+ {cat:"市場・経済",term:"売上高（うりあげだか）",en:"Revenue",desc:"商品やサービスを販売して得た収益の合計です。費用を差し引く前の金額です。"},
+ {cat:"市場・経済",term:"純利益（じゅんりえき）",en:"Net Income",desc:"売上から費用や税金などを差し引いた後に残る利益です。"},
+ {cat:"市場・経済",term:"金利政策（きんりせいさく）",en:"Monetary Policy",desc:"中央銀行が政策金利などを通じて景気や物価の安定を目指す政策です。ゲーム内ニュースでは市場イベントの題材として扱います。"},
+ {cat:"貴金属",term:"トロイオンス",en:"Troy Ounce",desc:"金・銀などの貴金属で使われる重さの単位。1トロイオンスは約31.1035グラムです。"},
+ {cat:"貴金属",term:"貴金属スポット価格",en:"Spot Price",desc:"金・銀・プラチナ・パラジウムなどを、その時点で取引する際の参考価格です。ゲーム内価格は外部の参考価格を換算した目安です。"}
+];
+function renderGlossary(){
+ $("#title").textContent="用語解説";
+ const cats=["すべて",...new Set(glossaryTerms.map(x=>x.cat))];
+ content.innerHTML='<div class="market-wrap"><div class="market-heading"><div><small>WORLD STOCK TRADER GUIDE</small><h2>用語解説</h2><p>株式・注文・損益・銀行など、ゲームに登場する言葉をやさしく解説します。</p></div><span class="market-count">'+glossaryTerms.length+' 用語</span></div><div class="glossary-tools"><input id="glossarySearch" class="news-search" type="search" placeholder="用語や説明から検索"><select id="glossaryCategory" aria-label="カテゴリー">'+cats.map(x=>'<option value="'+escapeHtml(x)+'">'+escapeHtml(x)+'</option>').join('')+'</select></div><div id="glossaryCount" class="market-footnote"></div><div id="glossaryList" class="glossary-list"></div><p class="market-footnote">※このページはゲーム内用語の学習用ガイドです。実際の金融商品の売買を勧めるものではありません。</p></div>';
+ const search=$("#glossarySearch"),category=$("#glossaryCategory"),list=$("#glossaryList"),count=$("#glossaryCount");
+ const draw=()=>{const q=search.value.trim().toLocaleLowerCase(),cat=category.value;const filtered=glossaryTerms.filter(x=>(cat==="すべて"||x.cat===cat)&&[x.term,x.en,x.desc,x.cat].join(" ").toLocaleLowerCase().includes(q));count.textContent=filtered.length+" / "+glossaryTerms.length+" 件を表示";list.innerHTML=filtered.length?filtered.map(x=>'<article class="glossary-card"><div class="glossary-card-top"><span class="glossary-category">'+escapeHtml(x.cat)+'</span><span class="glossary-en">'+escapeHtml(x.en)+'</span></div><h3>'+escapeHtml(x.term)+'</h3><p>'+escapeHtml(x.desc)+'</p></article>').join(""):'<div class="panel glossary-empty">該当する用語が見つかりませんでした。別のキーワードで検索してみてね。</div>'};
+ search.oninput=draw;category.onchange=draw;draw();
+}
+
+const routes={home:renderHome,market:renderMarket,metals:renderMetals,portfolio:renderPortfolio,bank:renderBank,credit:renderCredit,news:renderNews,glossary:renderGlossary,dividends:renderDividends,ranking:renderRanking,profile:renderProfile};
 document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{document.querySelectorAll("[data-page]").forEach(x=>x.classList.remove("active"));b.classList.add("active");routes[b.dataset.page]()});
 async function boot(){try{if(tok()){const d=await api("/api/me");cache(d.player);themeApply(d.player.theme_key);renderHome();return}}catch{localStorage.removeItem(tokenKey);localStorage.removeItem(cacheKey)}renderSetup()}
 boot();
