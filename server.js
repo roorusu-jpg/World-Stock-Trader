@@ -544,9 +544,10 @@ app.get("/api/dividends",db,auth,async(req,res,next)=>{try{
  res.json({summary:summary.rows[0],history:history.rows,upcoming:upcoming.rows,usdJpy:USDJPY_RATE,usdJpyDate:USDJPY_RATE_DATE});
  }catch(e){next(e)}});
 app.get("/api/news",db,async(req,res,next)=>{try{
- const market=["JP","US"].includes(req.query.market)?req.query.market:null,search=String(req.query.q||"").trim().slice(0,100),values=[],where=[];
+ const market=["JP","US"].includes(req.query.market)?req.query.market:null,search=String(req.query.q||"").trim().slice(0,100),date=String(req.query.date||""),values=[],where=[];
  if(market){values.push(market);where.push("(c.market=$"+values.length+" OR e.impact->>'market'=$"+values.length+")")}
  if(search){values.push("%"+search+"%");const p="$"+values.length;where.push("(e.title ILIKE "+p+" OR e.body ILIKE "+p+" OR COALESCE(c.name,'') ILIKE "+p+" OR COALESCE(c.ticker,'') ILIKE "+p+")")}
+ if(date){if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||new Date(date+"T00:00:00Z").toISOString().slice(0,10)!==date)return res.status(400).json({error:"INVALID_DATE",message:"日付の形式が正しくありません。"});values.push(date);where.push("(e.created_at AT TIME ZONE 'Asia/Tokyo')::date=$"+values.length+"::date")}
  const q=await pool.query("SELECT e.id,e.event_type,e.title,e.body,e.impact,e.starts_at,e.ends_at,e.created_at,c.ticker,c.name AS company_name,c.market AS company_market FROM global_market_events e LEFT JOIN companies c ON c.ticker=e.impact->>'ticker' "+(where.length?"WHERE "+where.join(" AND "):"")+" ORDER BY e.created_at DESC LIMIT 100",values);
  res.json({news:q.rows});
  }catch(e){next(e)}});
