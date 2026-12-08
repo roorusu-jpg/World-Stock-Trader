@@ -252,7 +252,19 @@ async function loadNews(){
  document.querySelectorAll("[data-news-ticker]").forEach(b=>b.onclick=()=>renderCompanyDetail(b.dataset.newsTicker));
  }catch(e){$("#newsList").innerHTML='<div class="panel"><p>ニュースを読み込めませんでした：'+escapeHtml(e.message)+'</p></div>'}
 }
-async function renderRanking(){$("#title").textContent="ランキング";content.innerHTML='<div class="panel"><small>GLOBAL LEADERBOARD</small><h2>グローバルランキング</h2><p>世界共通の参加者一覧。現在は仮想現金残高順です。</p>読み込み中…</div>';try{const d=await api("/api/leaderboard"),rows=d.players.map((p,i)=>'<tr><td>'+(i+1)+'</td><td>'+escapeHtml(p.display_name)+'</td><td>'+money(p.cash_jpy)+'</td><td>'+new Date(p.created_at).toLocaleDateString("ja-JP")+'</td></tr>').join("");content.innerHTML='<div class="panel"><small>GLOBAL LEADERBOARD</small><h2>グローバルランキング</h2><table class="table"><thead><tr><th>順位</th><th>プレイヤー</th><th>現金残高</th><th>参加日</th></tr></thead><tbody>'+rows+'</tbody></table></div>'}catch(e){toast("ランキングを読み込めませんでした")}}
+async function renderRanking(){
+ $("#title").textContent="ランキング";
+ content.innerHTML='<div class="panel ranking-loading"><small>GLOBAL LEADERBOARD</small><h2>世界総資産ランキング</h2><p>世界中のプレイヤーを、株式・貴金属・現金などを含む総資産で比較します。</p>ランキングを集計中…</div>';
+ try{
+  const d=await api("/api/leaderboard"),rows=d.players||[],mine=rows.find(p=>p.id===d.currentPlayerId);
+  const medals=["🥇","🥈","🥉"];
+  const tableRows=rows.map(p=>{
+   const own=p.id===d.currentPlayerId,rank=Number(p.rank),avatarIcon=avatars.find(x=>x[0]===p.avatar_key)?.[1]||"👤";
+   return '<tr class="'+(own?'ranking-own':'')+'"><td><span class="ranking-place">'+(medals[rank-1]||rank)+'</span></td><td><div class="ranking-player"><span class="ranking-avatar">'+avatarIcon+'</span><b>'+escapeHtml(p.display_name)+'</b>'+(own?'<small>あなた</small>':'')+'</div></td><td class="ranking-value">'+money(p.total_assets_jpy)+'</td><td>'+new Date(p.created_at).toLocaleDateString("ja-JP")+'</td></tr>'
+  }).join("");
+  content.innerHTML='<div class="panel ranking-intro"><small>GLOBAL LEADERBOARD / SEASON 1</small><h2>世界総資産ランキング</h2><p>世界共通市場のプレイヤーを、現在の総資産でランキング。株式・貴金属・信用取引の純資産・現金を集計し、銀行借入残高を差し引いています。</p><div class="ranking-summary">'+(mine?'<div><small>あなたの順位</small><b>#'+mine.rank+'</b></div><div><small>あなたの総資産</small><b>'+money(mine.total_assets_jpy)+'</b></div>':'<div><small>ランキング参加者</small><b>'+rows.length+' 人以上</b></div><div><small>集計対象</small><b>世界共通市場</b></div>')+'</div></div><div class="panel ranking-table-panel"><div class="ranking-table-heading"><div><small>TOP 50</small><h3>総資産ランキング</h3></div><span>リアルタイム集計</span></div><div class="table-wrap"><table class="table"><thead><tr><th>順位</th><th>プレイヤー</th><th>総資産</th><th>参加日</th></tr></thead><tbody>'+ (tableRows||'<tr><td colspan="4">まだプレイヤーがいません。</td></tr>')+'</tbody></table></div><p class="muted ranking-footnote">総資産＝現金＋株式評価額＋貴金属評価額＋信用取引の純資産－銀行借入金と利息。株価・為替・貴金属価格により順位は変動します。</p></div>';
+ }catch(e){content.innerHTML='<div class="panel"><h2>ランキングを読み込めませんでした</h2><p>'+escapeHtml(e.message)+'</p></div>'}
+}
 function renderProfile(){$("#title").textContent="プロフィール設定";avatar=player.avatar_key;theme=player.theme_key;content.innerHTML='<div class="form"><small>PLAYER PROFILE</small><h1>プロフィール設定</h1><div class="field"><label>プレイヤー名（2〜20文字）</label><input id="editName" maxlength="20" value="'+escapeHtml(player.display_name)+'"></div><div class="field"><label>アイコン</label>'+optionHtml(avatars,avatar,"avatar")+'</div><div class="field"><label>テーマカラー</label>'+optionHtml(themes,theme,"theme")+'</div><button class="btn" id="save">変更を保存する</button><p>名前・アイコン・テーマは無料でいつでも変更できます。以前の名前は変更後すぐに再利用可能です。</p></div>';bindOptions();$("#save").onclick=async()=>{try{const d=await api("/api/profile",{method:"PATCH",body:JSON.stringify({displayName:$("#editName").value.trim(),avatarKey:avatar,themeKey:theme})});cache(d.player);themeApply(theme);toast("プロフィールを保存しました");renderProfile()}catch(e){toast(e.message)}}}
 
 
