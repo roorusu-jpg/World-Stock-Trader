@@ -564,7 +564,8 @@ async function generateSimulatedNews(){
   await client.query("BEGIN");
   const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201928) AS locked");
   if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
-  if(Math.random()<0.28){
+  for(let batchIndex=0;batchIndex<3;batchIndex++){
+   if(Math.random()<0.28){
    const market=Math.random()<0.5?"JP":"US",positive=Math.random()<0.5;
    const events=positive?[
     ["景気回復","景気回復への期待が高まり、企業活動や消費の改善が見込まれています。",0.35,0.85],
@@ -603,8 +604,9 @@ async function generateSimulatedNews(){
    await client.query("INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) VALUES($1,now(),$2,$3,$4,'NEWS')",[c.id,next,c.price,Math.floor(1000+Math.random()*30000)]);
    await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES($1,$2,$3,$4::jsonb,now(),now()+interval '7 days')",[positive?"company_positive":"company_negative",title,body,JSON.stringify({ticker:c.ticker,company_id:c.id,market:c.market,category:ev[0],price_impact_pct:pct,impact_level:Math.abs(pct)>=2?"大":Math.abs(pct)>=1?"中":"小"})]);
   }
-  await client.query("COMMIT");console.log("Simulated news generated");
+  }
+  await client.query("COMMIT");console.log("Simulated news batch generated: 3 items");
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);bankSchemaReady=ensureBankSchema();bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);bankSchemaReady=ensureBankSchema();bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),1800000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000)});
