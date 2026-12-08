@@ -540,6 +540,7 @@ app.get("/api/leaderboard",db,async(req,res,next)=>{try{
  const token=bearer.startsWith("Bearer ")?bearer.slice(7):"";
  let currentPlayerId=null;
  if(token){const mine=await pool.query("SELECT id FROM players WHERE access_token_hash=$1",[hash(token)]);currentPlayerId=mine.rows[0]?.id||null}
+ const metric=req.query.metric==="cumulative_profit"?"cumulative_profit":"total_assets";
  const q=await pool.query(`
  WITH valuations AS (
   SELECT p.id,p.display_name,p.avatar_key,p.created_at,
@@ -562,14 +563,15 @@ app.get("/api/leaderboard",db,async(req,res,next)=>{try{
    )::bigint AS total_assets_jpy
   FROM players p
  ), ranked AS (
-  SELECT *,ROW_NUMBER() OVER(ORDER BY total_assets_jpy DESC,created_at ASC) AS rank
+  SELECT *,CASE WHEN $4='cumulative_profit' THEN total_assets_jpy-1000000 ELSE total_assets_jpy END AS ranking_value,
+   ROW_NUMBER() OVER(ORDER BY (CASE WHEN $4='cumulative_profit' THEN total_assets_jpy-1000000 ELSE total_assets_jpy END) DESC,created_at ASC) AS rank
   FROM valuations
  )
- SELECT id,display_name,avatar_key,created_at,total_assets_jpy,rank
+ SELECT id,display_name,avatar_key,created_at,total_assets_jpy,ranking_value,rank
  FROM ranked WHERE rank<=50 OR id=$1::uuid
  ORDER BY rank
- `,[currentPlayerId,USDJPY_RATE,TRADE_FEE_RATE]);
- res.json({players:q.rows,currentPlayerId,metric:"total_assets"});
+ `,[currentPlayerId,USDJPY_RATE,TRADE_FEE_RATE,metric]);
+ res.json({players:q.rows,currentPlayerId,metric});
  }catch(e){next(e)}});
 app.get("/api/dividends",db,auth,async(req,res,next)=>{try{
  const [summary,history,upcoming]=await Promise.all([
