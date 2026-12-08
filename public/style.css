@@ -130,3 +130,25 @@
 .company-info-copy p{font-size:12px;line-height:1.85;color:var(--muted);margin:0}
 .company-info-note{font-size:10px;color:var(--muted);margin:16px 0 0}
 @media(max-width:650px){.company-info-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.company-info-copy{grid-template-columns:1fr}.company-info-panel{padding:15px}}
+
+.ranking-intro{padding:24px;margin-bottom:16px}
+.ranking-intro>small,.ranking-table-heading small{font-size:10px;letter-spacing:.14em;color:var(--accent)}
+.ranking-intro h2{font-size:25px;margin:8px 0}
+.ranking-intro>p{color:var(--muted);font-size:13px;line-height:1.8;max-width:760px}
+.ranking-summary{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
+.ranking-summary>div{min-width:170px;display:grid;gap:6px;padding:13px 16px;background:var(--bg);border:1px solid var(--line);border-radius:12px}
+.ranking-summary small{font-size:11px;color:var(--muted)}
+.ranking-summary b{font-size:20px}
+.ranking-table-panel{padding:20px}
+.ranking-table-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}
+.ranking-table-heading h3{margin:5px 0;font-size:18px}
+.ranking-table-heading>span{font-size:10px;color:var(--muted);border:1px solid var(--line);border-radius:20px;padding:6px 9px}
+.ranking-player{display:flex;align-items:center;gap:9px;min-width:140px}
+.ranking-avatar{display:grid;place-items:center;width:30px;height:30px;background:var(--bg);border:1px solid var(--line);border-radius:50%;font-size:16px}
+.ranking-player b{font-size:13px}
+.ranking-player small{font-size:10px;color:var(--accent);border:1px solid var(--line);padding:2px 6px;border-radius:10px}
+.ranking-place{font-weight:800;white-space:nowrap}
+.ranking-value{font-weight:700;white-space:nowrap}
+.ranking-own{background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.ranking-footnote{font-size:10px;line-height:1.7;margin:14px 0 0}
+@media(max-width:600px){.ranking-intro{padding:17px}.ranking-intro h2{font-size:21px}.ranking-summary>div{flex:1;min-width:130px}.ranking-table-panel{padding:12px}.ranking-table-panel .table{min-width:560px}}
