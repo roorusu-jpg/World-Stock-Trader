@@ -152,3 +152,5 @@
 .ranking-own{background:color-mix(in srgb,var(--accent) 9%,transparent)}
 .ranking-footnote{font-size:10px;line-height:1.7;margin:14px 0 0}
 @media(max-width:600px){.ranking-intro{padding:17px}.ranking-intro h2{font-size:21px}.ranking-summary>div{flex:1;min-width:130px}.ranking-table-panel{padding:12px}.ranking-table-panel .table{min-width:560px}}
+
+.ranking-modes{display:flex;gap:8px;margin:16px 0 4px}.ranking-modes button{border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--text);padding:9px 15px;font:inherit;font-size:12px;cursor:pointer}.ranking-modes button.active{background:var(--accent);border-color:var(--accent);color:#08251a;font-weight:700}@media(max-width:520px){.ranking-modes button{flex:1}}
