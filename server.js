@@ -95,6 +95,36 @@ async function ensureBankSchema(){
  await pool.query("CREATE TABLE IF NOT EXISTS bank_loans(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,bank_key varchar(24) NOT NULL,bank_name varchar(80) NOT NULL,principal_jpy bigint NOT NULL CHECK(principal_jpy>0),annual_interest_rate numeric(8,6) NOT NULL,term_days integer NOT NULL CHECK(term_days IN (30,90,180,365)),borrowed_at timestamptz NOT NULL DEFAULT now(),due_at timestamptz NOT NULL,status varchar(16) NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','OVERDUE','REPAID')),repaid_at timestamptz,interest_paid_jpy bigint,total_repaid_jpy bigint)");
  await pool.query("CREATE INDEX IF NOT EXISTS bank_loans_player_status_idx ON bank_loans(player_id,status,due_at)");
 }
+
+const METALS=[{symbol:"XAU",name:"金（ゴールド）"},{symbol:"XAG",name:"銀（シルバー）"},{symbol:"XPT",name:"プラチナ"},{symbol:"XPD",name:"パラジウム"}];
+let metalSchemaReady=Promise.resolve();
+async function ensureMetalSchema(){
+ if(!pool)return;
+ await pool.query("CREATE TABLE IF NOT EXISTS metal_quotes(symbol varchar(3) PRIMARY KEY,name varchar(40) NOT NULL,ask_jpy_g numeric(20,6) NOT NULL,bid_jpy_g numeric(20,6) NOT NULL,open_jpy_g numeric(20,6),source_updated_at timestamptz,quoted_at timestamptz NOT NULL DEFAULT now(),source varchar(80) NOT NULL DEFAULT 'Standard Bullion')");
+ await pool.query("CREATE TABLE IF NOT EXISTS metal_price_history(id bigserial PRIMARY KEY,symbol varchar(3) NOT NULL,price_jpy_g numeric(20,6) NOT NULL,quoted_at timestamptz NOT NULL DEFAULT now())");
+ await pool.query("CREATE INDEX IF NOT EXISTS metal_price_history_symbol_time_idx ON metal_price_history(symbol,quoted_at DESC)");
+ await pool.query("CREATE TABLE IF NOT EXISTS metal_holdings(player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,symbol varchar(3) NOT NULL,quantity numeric(20,6) NOT NULL DEFAULT 0 CHECK(quantity>=0),average_cost_jpy_g numeric(20,6) NOT NULL DEFAULT 0,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(player_id,symbol))");
+ await pool.query("CREATE TABLE IF NOT EXISTS metal_trades(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,symbol varchar(3) NOT NULL,side varchar(4) NOT NULL CHECK(side IN ('BUY','SELL')),quantity numeric(20,6) NOT NULL,price_jpy_g numeric(20,6) NOT NULL,fee_jpy bigint NOT NULL,total_jpy bigint NOT NULL,realized_profit_jpy bigint NOT NULL DEFAULT 0,executed_at timestamptz NOT NULL DEFAULT now())");
+ await pool.query("CREATE INDEX IF NOT EXISTS metal_trades_player_time_idx ON metal_trades(player_id,executed_at DESC)");
+}
+async function refreshMetalQuotes(){
+ if(!pool)return;
+ try{
+  const response=await fetch("https://standardbullion.com/spot-prices.json",{headers:{"User-Agent":"WorldStockTrader/0.1 (educational simulation)"},signal:AbortSignal.timeout(15000)});
+  if(!response.ok)throw new Error("Metal price source returned "+response.status);
+  const data=await response.json();if(!Array.isArray(data.metals)||!data.metals.length)throw new Error("Invalid metal price response");
+  const updatedAt=new Date(data.updated||Date.now()),factor=USDJPY_RATE/31.1034768;
+  for(const m of METALS){
+   const q=data.metals.find(x=>x.symbol===m.symbol);
+   if(!q||!Number.isFinite(Number(q.ask))||!Number.isFinite(Number(q.bid))||Number(q.ask)<=0||Number(q.bid)<=0)continue;
+   const ask=Number(q.ask)*factor,bid=Number(q.bid)*factor,open=Number(q.open||q.ask)*factor;
+   await pool.query("INSERT INTO metal_quotes(symbol,name,ask_jpy_g,bid_jpy_g,open_jpy_g,source_updated_at,quoted_at,source) VALUES($1,$2,$3,$4,$5,$6,now(),'Standard Bullion') ON CONFLICT(symbol) DO UPDATE SET name=EXCLUDED.name,ask_jpy_g=EXCLUDED.ask_jpy_g,bid_jpy_g=EXCLUDED.bid_jpy_g,open_jpy_g=EXCLUDED.open_jpy_g,source_updated_at=EXCLUDED.source_updated_at,quoted_at=now(),source=EXCLUDED.source",[m.symbol,m.name,ask,bid,open,updatedAt]);
+   await pool.query("INSERT INTO metal_price_history(symbol,price_jpy_g,quoted_at) VALUES($1,$2,now())",[m.symbol,(ask+bid)/2]);
+  }
+  console.log("Precious metal prices refreshed:",data.updated||"source timestamp unavailable");
+ }catch(e){console.error("Precious metal price refresh failed; keeping last saved quotes:",e.message)}
+}
+
 function bankLoanInterest(loan,now=Date.now()){
  const elapsed=Math.max(0,(now-new Date(loan.borrowed_at).getTime())/86400000),term=Number(loan.term_days),principal=Number(loan.principal_jpy),rate=Number(loan.annual_interest_rate);
  const regularDays=Math.min(elapsed,term),lateDays=Math.max(0,elapsed-term);
@@ -439,24 +469,67 @@ app.get("/api/assets/history",db,auth,async(req,res,next)=>{try{
  res.json({period,history:q.rows});
  }catch(e){next(e)}});
 app.get("/api/portfolio",db,auth,async(req,res,next)=>{try{
- const [p,h,t,credit]=await Promise.all([
+ const [p,h,t,credit,metalH,metalT]=await Promise.all([
   pool.query("SELECT cash_jpy FROM players WHERE id=$1",[req.player.id]),
   pool.query("SELECT c.ticker,c.name,c.market,c.currency,h.quantity,h.average_cost_jpy,COALESCE(q.price,0) AS price,COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END AS current_value_jpy,(COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END-h.average_cost_jpy)*h.quantity AS unrealized_profit_jpy FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE h.player_id=$1 AND h.quantity>0 ORDER BY current_value_jpy DESC",[req.player.id,USDJPY_RATE]),
   pool.query("SELECT t.side,t.quantity,t.price,t.fee,t.fx_rate,t.total_jpy,t.realized_profit_jpy,t.executed_at,c.ticker,c.name,c.currency FROM trades t JOIN companies c ON c.id=t.company_id WHERE t.player_id=$1 ORDER BY t.executed_at DESC LIMIT 100",[req.player.id]),
-  pool.query("SELECT COALESCE(SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(q.price,cp.entry_price)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(q.price,cp.entry_price)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END*$3))),0)::bigint AS equity_jpy,COALESCE(SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(q.price,cp.entry_price)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(q.price,cp.entry_price)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END*$3))-cp.collateral_jpy-cp.opening_fee_jpy),0)::bigint AS unrealized_profit_jpy FROM credit_positions cp JOIN companies c ON c.id=cp.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE cp.player_id=$1 AND cp.status='OPEN'",[req.player.id,USDJPY_RATE,TRADE_FEE_RATE])
+  pool.query("SELECT COALESCE(SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(q.price,cp.entry_price)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(q.price,cp.entry_price)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END*$3))),0)::bigint AS equity_jpy,COALESCE(SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(q.price,cp.entry_price)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(q.price,cp.entry_price)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END*$3))-cp.collateral_jpy-cp.opening_fee_jpy),0)::bigint AS unrealized_profit_jpy FROM credit_positions cp JOIN companies c ON c.id=cp.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE cp.player_id=$1 AND cp.status='OPEN'",[req.player.id,USDJPY_RATE,TRADE_FEE_RATE]),
+  pool.query("SELECT h.symbol,h.quantity,h.average_cost_jpy_g,h.quantity*(q.ask_jpy_g+q.bid_jpy_g)/2 AS market_value_jpy,h.quantity*((q.ask_jpy_g+q.bid_jpy_g)/2-h.average_cost_jpy_g) AS unrealized_profit_jpy FROM metal_holdings h JOIN metal_quotes q ON q.symbol=h.symbol WHERE h.player_id=$1 AND h.quantity>0",[req.player.id]),
+  pool.query("SELECT COALESCE(SUM(realized_profit_jpy),0)::bigint AS realized_jpy FROM metal_trades WHERE player_id=$1 AND side='SELL'",[req.player.id])
  ]);
  const holdings=h.rows.map(x=>({...x,average_cost_jpy:Number(x.average_cost_jpy),market_value_jpy:Number(x.current_value_jpy),unrealized_profit_jpy:Number(x.unrealized_profit_jpy)}));
- const stockValue=holdings.reduce((a,x)=>a+x.market_value_jpy,0),cash=Number(p.rows[0]?.cash_jpy||0),creditEquity=Number(credit.rows[0]?.equity_jpy||0),creditProfit=Number(credit.rows[0]?.unrealized_profit_jpy||0);
+ const stockValue=holdings.reduce((a,x)=>a+x.market_value_jpy,0),cash=Number(p.rows[0]?.cash_jpy||0),creditEquity=Number(credit.rows[0]?.equity_jpy||0),creditProfit=Number(credit.rows[0]?.unrealized_profit_jpy||0),metalHoldings=metalH.rows.map(x=>({...x,quantity:Number(x.quantity),average_cost_jpy_g:Number(x.average_cost_jpy_g),market_value_jpy:Number(x.market_value_jpy),unrealized_profit_jpy:Number(x.unrealized_profit_jpy)})),metalValue=metalHoldings.reduce((a,x)=>a+x.market_value_jpy,0),metalProfit=metalHoldings.reduce((a,x)=>a+x.unrealized_profit_jpy,0),metalRealized=Number(metalT.rows[0]?.realized_jpy||0);
  await bankSchemaReady;
  const debtQ=await pool.query("SELECT COALESCE(SUM(principal_jpy+CASE WHEN now()>due_at THEN ROUND(principal_jpy*annual_interest_rate*term_days/365+principal_jpy*annual_interest_rate*2*GREATEST(0,EXTRACT(EPOCH FROM(now()-due_at))/86400)/365) ELSE ROUND(principal_jpy*annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-borrowed_at)))/31536000) END),0)::bigint AS debt_jpy FROM bank_loans WHERE player_id=$1 AND status IN ('ACTIVE','OVERDUE')",[req.player.id]);
  const bankDebt=Number(debtQ.rows[0]?.debt_jpy||0);
  const profitQ=await pool.query("SELECT (SELECT COALESCE(SUM(realized_profit_jpy),0) FROM trades WHERE player_id=$1)::bigint AS trade_realized_jpy,(SELECT COALESCE(SUM(realized_profit_jpy),0) FROM credit_positions WHERE player_id=$1 AND status<>'OPEN')::bigint AS credit_realized_jpy,(SELECT COALESCE(SUM(amount_jpy),0) FROM dividend_payments WHERE player_id=$1)::bigint AS dividends_jpy",[req.player.id]);
- const realizedProfit=Number(profitQ.rows[0]?.trade_realized_jpy||0)+Number(profitQ.rows[0]?.credit_realized_jpy||0);
+ const realizedProfit=Number(profitQ.rows[0]?.trade_realized_jpy||0)+Number(profitQ.rows[0]?.credit_realized_jpy||0)+metalRealized;
  const dividendIncome=Number(profitQ.rows[0]?.dividends_jpy||0);
- const unrealizedProfit=Math.round(holdings.reduce((a,x)=>a+x.unrealized_profit_jpy,0)+creditProfit);
+ const unrealizedProfit=Math.round(holdings.reduce((a,x)=>a+x.unrealized_profit_jpy,0)+creditProfit+metalProfit);
  const cumulativeProfit=realizedProfit+dividendIncome+unrealizedProfit;
- res.json({cashJpy:cash,stockValueJpy:Math.round(stockValue),creditEquityJpy:creditEquity,bankDebtJpy:bankDebt,totalAssetsJpy:Math.round(cash+stockValue+creditEquity-bankDebt),unrealizedProfitJpy:unrealizedProfit,realizedProfitJpy:realizedProfit,dividendIncomeJpy:dividendIncome,cumulativeProfitJpy:cumulativeProfit,holdings,trades:t.rows,usdJpy:USDJPY_RATE,usdJpyDate:USDJPY_RATE_DATE,feeRate:TRADE_FEE_RATE});
+ res.json({cashJpy:cash,stockValueJpy:Math.round(stockValue),creditEquityJpy:creditEquity,bankDebtJpy:bankDebt,totalAssetsJpy:Math.round(cash+stockValue+creditEquity+metalValue-bankDebt),metalValueJpy:Math.round(metalValue),metalHoldings,unrealizedProfitJpy:unrealizedProfit,realizedProfitJpy:realizedProfit,dividendIncomeJpy:dividendIncome,cumulativeProfitJpy:cumulativeProfit,holdings,trades:t.rows,usdJpy:USDJPY_RATE,usdJpyDate:USDJPY_RATE_DATE,feeRate:TRADE_FEE_RATE});
  }catch(e){next(e)}});
+
+app.get("/api/metals",db,auth,async(req,res,next)=>{try{
+ await metalSchemaReady;
+ const [quotes,holdings,trades,cash]=await Promise.all([
+  pool.query("SELECT * FROM metal_quotes ORDER BY CASE symbol WHEN 'XAU' THEN 1 WHEN 'XAG' THEN 2 WHEN 'XPT' THEN 3 ELSE 4 END"),
+  pool.query("SELECT h.symbol,h.quantity,h.average_cost_jpy_g,q.name,q.ask_jpy_g,q.bid_jpy_g,(q.ask_jpy_g+q.bid_jpy_g)/2 AS mid_jpy_g,h.quantity*(q.ask_jpy_g+q.bid_jpy_g)/2 AS market_value_jpy,h.quantity*((q.ask_jpy_g+q.bid_jpy_g)/2-h.average_cost_jpy_g) AS unrealized_profit_jpy FROM metal_holdings h LEFT JOIN metal_quotes q ON q.symbol=h.symbol WHERE h.player_id=$1 AND h.quantity>0 ORDER BY market_value_jpy DESC",[req.player.id]),
+  pool.query("SELECT * FROM metal_trades WHERE player_id=$1 ORDER BY executed_at DESC LIMIT 100",[req.player.id]),
+  pool.query("SELECT cash_jpy FROM players WHERE id=$1",[req.player.id])
+ ]);
+ res.json({quotes:quotes.rows,holdings:holdings.rows,trades:trades.rows,cashJpy:Number(cash.rows[0]?.cash_jpy||0),feeRate:TRADE_FEE_RATE,source:"Standard Bullion",sourceUrl:"https://standardbullion.com/market-data",usdJpy:USDJPY_RATE,usdJpyDate:USDJPY_RATE_DATE});
+ }catch(e){next(e)}});
+app.post("/api/metals/trade",db,auth,async(req,res,next)=>{const client=await pool.connect();try{
+ await metalSchemaReady;
+ const symbol=String(req.body.symbol||""),side=String(req.body.side||""),quantity=Number(req.body.quantity);
+ if(!METALS.some(m=>m.symbol===symbol)||!["BUY","SELL"].includes(side)||!Number.isFinite(quantity)||quantity<=0||quantity>1000000||Math.round(quantity*1000)!==quantity*1000)return res.status(400).json({error:"INVALID_METAL_ORDER",message:"貴金属・売買区分・数量（0.001g単位）を確認してください。"});
+ await client.query("BEGIN");
+ const player=await client.query("SELECT id,cash_jpy FROM players WHERE id=$1 FOR UPDATE",[req.player.id]);
+ const quote=await client.query("SELECT ask_jpy_g,bid_jpy_g FROM metal_quotes WHERE symbol=$1 FOR SHARE",[symbol]);
+ if(!quote.rowCount){await client.query("ROLLBACK");return res.status(503).json({error:"METAL_PRICE_UNAVAILABLE",message:"現在の貴金属価格を取得できません。少し待ってから再度お試しください。"})}
+ const price=Number(side==="BUY"?quote.rows[0].ask_jpy_g:quote.rows[0].bid_jpy_g),gross=Math.round(price*quantity),fee=Math.round(gross*TRADE_FEE_RATE);
+ const holding=await client.query("SELECT quantity,average_cost_jpy_g FROM metal_holdings WHERE player_id=$1 AND symbol=$2 FOR UPDATE",[req.player.id,symbol]);
+ const oldQty=Number(holding.rows[0]?.quantity||0),avg=Number(holding.rows[0]?.average_cost_jpy_g||0);
+ let realized=0;
+ if(side==="BUY"){
+  const total=gross+fee,cash=Number(player.rows[0].cash_jpy);
+  if(cash<total){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_CASH",message:"仮想現金が足りません。必要額："+total.toLocaleString("ja-JP")+"円"})}
+  const nextQty=oldQty+quantity,nextAvg=(oldQty*avg+total)/nextQty;
+  await client.query("UPDATE players SET cash_jpy=cash_jpy-$1,updated_at=now() WHERE id=$2",[total,req.player.id]);
+  await client.query("INSERT INTO metal_holdings(player_id,symbol,quantity,average_cost_jpy_g) VALUES($1,$2,$3,$4) ON CONFLICT(player_id,symbol) DO UPDATE SET quantity=EXCLUDED.quantity,average_cost_jpy_g=EXCLUDED.average_cost_jpy_g,updated_at=now()",[req.player.id,symbol,nextQty,nextAvg]);
+ }else{
+  if(quantity>oldQty+0.0000001){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_METAL",message:"売却できる保有量が足りません。"})}
+  const proceeds=gross-fee;realized=Math.round(proceeds-avg*quantity);
+  await client.query("UPDATE players SET cash_jpy=cash_jpy+$1,updated_at=now() WHERE id=$2",[proceeds,req.player.id]);
+  await client.query("UPDATE metal_holdings SET quantity=GREATEST(0,quantity-$1),updated_at=now() WHERE player_id=$2 AND symbol=$3",[quantity,req.player.id,symbol]);
+ }
+ const total=side==="BUY"?gross+fee:gross-fee;
+ const trade=await client.query("INSERT INTO metal_trades(player_id,symbol,side,quantity,price_jpy_g,fee_jpy,total_jpy,realized_profit_jpy) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",[req.player.id,symbol,side,quantity,price,fee,total,realized]);
+ await client.query("COMMIT");
+ res.status(201).json({success:true,trade:trade.rows[0],realizedProfitJpy:realized,feeJpy:fee,totalJpy:total});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
+
 app.get("/api/me",db,auth,async(req,res)=>{const [h,t]=await Promise.all([pool.query("SELECT h.quantity,h.average_cost,c.ticker,c.name,c.market,c.currency FROM holdings h JOIN companies c ON c.id=h.company_id WHERE h.player_id=$1 AND h.quantity>0 ORDER BY c.name LIMIT 100",[req.player.id]),pool.query("SELECT COUNT(*)::int AS count FROM trades WHERE player_id=$1",[req.player.id])]);res.json({player:req.player,holdings:h.rows,tradeCount:t.rows[0].count})});
 app.patch("/api/profile",db,auth,async(req,res,next)=>{try{const sets=[],v=[];if(req.body.displayName!==undefined){const n=String(req.body.displayName).trim().replace(/\s+/g," ");if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});v.push(n);sets.push("display_name=$"+v.length)}if(req.body.avatarKey!==undefined){if(!["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"].includes(req.body.avatarKey))return res.status(400).json({error:"INVALID_AVATAR"});v.push(req.body.avatarKey);sets.push("avatar_key=$"+v.length)}if(req.body.themeKey!==undefined){if(!["midnight-green","blue-purple","light-gray","black-gold"].includes(req.body.themeKey))return res.status(400).json({error:"INVALID_THEME"});v.push(req.body.themeKey);sets.push("theme_key=$"+v.length)}if(!sets.length)return res.status(400).json({error:"NO_CHANGES"});sets.push("updated_at=now()");v.push(req.player.id);const q=await pool.query("UPDATE players SET "+sets.join(",")+" WHERE id=$"+v.length+" RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",v);res.json({player:q.rows[0]})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.patch("/api/tutorial",db,auth,async(req,res,next)=>{try{const status={completed:Boolean(req.body.completed),skipped:Boolean(req.body.skipped)};const q=await pool.query("UPDATE players SET tutorial_status=$1::jsonb,updated_at=now() WHERE id=$2 RETURNING tutorial_status",[JSON.stringify(status),req.player.id]);res.json({tutorialStatus:q.rows[0].tutorial_status})}catch(e){next(e)}});
@@ -614,4 +687,4 @@ async function generateSimulatedNews(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);bankSchemaReady=ensureBankSchema();bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),15000);setInterval(()=>applyEarningsImpacts(),1800000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),1800000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);bankSchemaReady=ensureBankSchema();bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),15000);setInterval(()=>applyEarningsImpacts(),1800000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),1800000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000);metalSchemaReady=ensureMetalSchema();metalSchemaReady.then(()=>refreshMetalQuotes()).catch(e=>console.error("Metal schema initialization failed:",e.message));setInterval(()=>metalSchemaReady.then(()=>refreshMetalQuotes()),900000)});
