@@ -630,7 +630,7 @@ async function applyEarningsImpacts(){
    await client.query("UPDATE company_financial_reports SET market_impact_pct=$1,market_impact_applied_at=now() WHERE id=$2",[impact,r.id]);
    await client.query(
     "INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES('earnings',$1,$2,$3::jsonb,now(),now()+interval '7 days')",
-    [r.ticker+" 決算発表",r.name+" の "+r.fiscal_year+"年第"+r.fiscal_quarter+"四半期決算が発表されました。業績の変化を受けて株価が反応しました。",JSON.stringify({ticker:r.ticker,company_id:r.company_id,price_impact_pct:impact})]
+    [r.ticker+" 決算発表",r.name+" の "+r.fiscal_year+"年第"+r.fiscal_quarter+"四半期決算が発表されました。\\n\\n売上高・純利益などの決算数値を前期と比較し、事業の成長ペースや収益性の変化が確認されました。今回の内容を受けたゲーム内株価反応は"+(impact>0?"+":"")+impact.toFixed(2)+"%です。\\n\\n決算の評価では、売上の伸びだけでなく利益率、費用の増減、今後の見通しも重要です。次回決算や会社からの追加発表で、今回の変化が一時的か継続的かを確認していきます。",JSON.stringify({ticker:r.ticker,company_id:r.company_id,price_impact_pct:impact})]
    );
   }
   await client.query("COMMIT");
@@ -659,7 +659,16 @@ async function generateSimulatedNews(){
    const ev=events[Math.floor(Math.random()*events.length)],pct=Number((ev[2]+Math.random()*(ev[3]-ev[2])).toFixed(2))*(positive?1:-1);
    const title=(market==="JP"?"日本市場：":"米国市場：")+ev[0]+(positive?"への期待が広がる":"への懸念が強まる");
    await client.query("WITH latest AS (SELECT DISTINCT ON(q.company_id) q.company_id,q.price FROM market_quotes q JOIN companies c ON c.id=q.company_id WHERE c.market=$1 AND c.is_fictional=true AND c.is_listed=true ORDER BY q.company_id,q.quoted_at DESC) INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) SELECT l.company_id,now(),GREATEST(CASE WHEN c.currency='JPY' THEN 1 ELSE 0.1 END,ROUND((l.price*(1+$2::numeric/100))::numeric,2)),l.price,(1000+floor(random()*30000))::bigint,'NEWS' FROM latest l JOIN companies c ON c.id=l.company_id",[market,pct]);
-   await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES('market_macro',$1,$2,$3::jsonb,now(),now()+interval '7 days')",[title,ev[1]+" 対象市場の銘柄全体に影響するゲーム内イベントとして、株価に反映されました。",JSON.stringify({market,category:ev[0],price_impact_pct:pct,impact_level:Math.abs(pct)>=0.6?"大":"小"})]);
+   const macroDetail=positive
+    ?"今回の材料は、企業の売上や資金調達環境、投資家のリスク選好に影響する可能性があります。市場では景気や金融政策の先行きを見極めようとする動きが出ています。"
+    :"今回の材料は、企業の売上見通しや資金調達コスト、投資家のリスク回避姿勢に影響する可能性があります。市場では先行きへの警戒から、業績や財務基盤を慎重に確認する動きが出ています。";
+   const macroWatch=ev[0].includes("為替")
+    ?"特に輸出入企業では、為替の変化が売上高や仕入れ費用、海外事業の円換算額に影響します。"
+    :ev[0].includes("金利")
+    ?"金利の変化は、借入負担の大きい企業や、将来の成長期待を株価に織り込む企業で影響が異なる場合があります。"
+    :"今後は企業の受注・販売動向、雇用や消費のデータ、各社の業績見通しが注目点になります。";
+   const macroBody=ev[1]+"\\n\\n"+macroDetail+"\\n\\n"+macroWatch+"\\n\\nこのニュースによるゲーム内の株価変動率は"+(pct>0?"+":"")+pct.toFixed(2)+"%です。これはシミュレーション上の反応で、現実の市場予測ではありません。";
+   await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES('market_macro',$1,$2,$3::jsonb,now(),now()+interval '7 days')",[title,macroBody,JSON.stringify({market,category:ev[0],price_impact_pct:pct,impact_level:Math.abs(pct)>=0.6?"大":"小"})]);
   }else{
    const q=await client.query("SELECT c.id,c.ticker,c.name,c.market,c.currency,m.price FROM companies c JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) m ON true WHERE c.is_fictional=true AND c.is_listed=true ORDER BY random() LIMIT 1");
    if(!q.rowCount){await client.query("ROLLBACK");return}
@@ -679,7 +688,14 @@ async function generateSimulatedNews(){
     ["コスト","原材料コストが上昇","原材料コストの上昇が続き、利益率への影響が心配されています。",0.6,2.0]
    ];
    const ev=(positive?good:bad)[Math.floor(Math.random()*(positive?good:bad).length)],pct=Number((ev[3]+Math.random()*(ev[4]-ev[3])).toFixed(2))*(positive?1:-1);
-   const title=c.name+"、"+ev[1],body=ev[2]+" このゲーム内ニュースを受け、"+c.name+"の株価に変動が反映されました。";
+   const title=c.name+"、"+ev[1];
+   const background=positive
+    ?"今回の発表は、同社の成長戦略や競争力に対する期待を高める材料として受け止められています。一方、実際の業績への貢献時期や追加コスト、計画どおりに成果を出せるかは今後の確認が必要です。"
+    :"今回の発表は、売上や利益、ブランドへの信頼に影響する可能性があるとして警戒されています。同社には原因の調査や再発防止、取引先・顧客への説明など、信頼回復に向けた対応が求められます。";
+   const outlook=positive
+    ?"今後の注目点は、発表内容が継続的な売上・利益につながるか、次回決算で具体的な数字として確認できるかです。期待が先行しすぎていないかにも注意が必要です。"
+    :"今後の注目点は、問題の影響範囲、対応に必要な費用、販売・生産計画への影響、会社側が示す改善策です。続報や次回決算で状況が変わる可能性があります。";
+   const body=ev[2]+"\\n\\n"+background+"\\n\\n"+outlook+"\\n\\nこのニュースを受けたゲーム内の株価変動率は"+(pct>0?"+":"")+pct.toFixed(2)+"%です。変動率はゲーム内イベント用の数値であり、現実の企業や株価とは関係ありません。";
    const next=Math.max(c.currency==="JPY"?1:0.01,Math.round(Number(c.price)*(1+pct/100)*100)/100);
    await client.query("INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) VALUES($1,now(),$2,$3,$4,'NEWS')",[c.id,next,c.price,Math.floor(1000+Math.random()*30000)]);
    await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES($1,$2,$3,$4::jsonb,now(),now()+interval '7 days')",[positive?"company_positive":"company_negative",title,body,JSON.stringify({ticker:c.ticker,company_id:c.id,market:c.market,category:ev[0],price_impact_pct:pct,impact_level:Math.abs(pct)>=2?"大":Math.abs(pct)>=1?"中":"小"})]);
