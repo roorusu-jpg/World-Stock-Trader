@@ -48,3 +48,22 @@
 .limit-order-row .btn{flex-shrink:0;padding:6px 10px;font-size:12px}
 
 .news-search{width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text);font:inherit;font-size:13px}.news-search::placeholder{color:var(--muted)}
+
+
+.bank-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.bank-card{display:flex;flex-direction:column;gap:10px}
+.bank-card h3{font-size:18px;margin:5px 0}
+.bank-card p{min-height:44px;margin:0}
+.bank-card-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.bank-rate{font-size:24px;color:var(--accent);white-space:nowrap}
+.bank-facts{display:grid;gap:7px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:10px 0;font-size:11px;color:var(--muted)}
+.bank-facts span{display:flex;justify-content:space-between;gap:8px}
+.bank-facts b{color:var(--text);font-size:12px}
+.bank-card .field{margin:3px 0}
+.bank-card .field input,.bank-card .field select{width:100%;padding:11px;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--text);font:inherit}
+.bank-card .btn{margin-top:auto}
+.bank-status{font-size:11px;color:var(--accent)}
+.bank-status.overdue{color:#ff8585}
+.bank-status.repaid{color:var(--muted)}
+@media(max-width:1000px){.bank-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:620px){.bank-grid{grid-template-columns:1fr}}
