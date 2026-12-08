@@ -85,3 +85,12 @@
 .breaking-company>div{min-width:0}
 .breaking-company .company-logo{margin-top:2px}
 @media(max-width:520px){.company-cell{gap:7px}.company-logo{width:34px;height:34px;flex-basis:34px}.company-profile-heading{gap:10px}}
+
+/* Corporate monogram wordmarks: custom vector emblem per company */
+.company-logo{display:inline-flex;flex:0 0 42px;width:42px;height:42px;align-items:center;justify-content:center;background:transparent;border:0;border-radius:0;box-shadow:none;overflow:visible;line-height:1}
+.company-logo-art{display:block;width:100%;height:100%;filter:drop-shadow(0 2px 3px #0004)}
+.company-logo-large{width:66px;height:66px;flex-basis:66px}
+.company-cell .company-logo{flex-shrink:0}
+.news-title .company-logo{flex-basis:42px}
+.breaking-company .company-logo{flex-shrink:0}
+@media(max-width:520px){.company-logo{width:36px;height:36px;flex-basis:36px}.company-logo-large{width:58px;height:58px;flex-basis:58px}}
