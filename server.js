@@ -30,6 +30,45 @@ async function seedCompanyMaster(){
  }catch(e){console.error("US company import skipped:",e.message)}}
 }
 app.get("/api/health",async(req,res)=>{try{if(!pool)return res.status(503).json({ok:false,database:"not_configured"});await pool.query("SELECT 1");res.json({ok:true,database:"connected"})}catch(e){res.status(503).json({ok:false,database:"unavailable"})}});
+app.get("/api/banks",db,auth,async(req,res,next)=>{try{
+ await bankSchemaReady;
+ await pool.query("UPDATE bank_loans SET status='OVERDUE' WHERE player_id=$1 AND status='ACTIVE' AND due_at<=now()",[req.player.id]);
+ const [assetQ,loanQ]=await Promise.all([
+  pool.query("SELECT p.cash_jpy+COALESCE((SELECT SUM(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END) FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE h.player_id=p.id AND h.quantity>0),0) AS assets_jpy FROM players p WHERE p.id=$1",[req.player.id,USDJPY_RATE]),
+  pool.query("SELECT * FROM bank_loans WHERE player_id=$1 ORDER BY borrowed_at DESC LIMIT 100",[req.player.id])
+ ]);
+ const assets=Number(assetQ.rows[0]?.assets_jpy||0),loans=loanQ.rows.map(l=>{const interest=l.status==="REPAID"?Number(l.interest_paid_jpy||0):bankLoanInterest(l);return {...l,accrued_interest_jpy:interest,total_due_jpy:l.status==="REPAID"?0:Number(l.principal_jpy)+interest}});
+ const outstanding=loans.filter(l=>l.status!=="REPAID").reduce((sum,l)=>sum+Number(l.principal_jpy),0);
+ const banks=BANKS.map(b=>{const limit=Math.min(b.maxLoanJpy,Math.floor(assets*b.assetMultiple)),available=Math.max(0,limit-outstanding);return {...b,limit_jpy:limit,available_jpy:available,outstanding_principal_jpy:outstanding}});
+ res.json({banks,loans,totalAssetsJpy:Math.round(assets),outstandingPrincipalJpy:outstanding,totalDueJpy:loans.filter(l=>l.status!=="REPAID").reduce((sum,l)=>sum+Number(l.total_due_jpy),0)});
+ }catch(e){next(e)}});
+app.post("/api/banks/:bankKey/borrow",db,auth,async(req,res,next)=>{const client=await pool.connect();try{
+ await bankSchemaReady;
+ const bank=BANKS.find(b=>b.key===String(req.params.bankKey)),amount=Number(req.body.amountJpy),term=Number(req.body.termDays);
+ if(!bank||!Number.isSafeInteger(amount)||amount<10000||amount>50000000||![30,90,180,365].includes(term))return res.status(400).json({error:"INVALID_BANK_LOAN",message:"銀行・借入金額・返済期間を確認してください。"});
+ await client.query("BEGIN");
+ const player=await client.query("SELECT id,cash_jpy FROM players WHERE id=$1 FOR UPDATE",[req.player.id]);
+ if(!player.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"PLAYER_NOT_FOUND"})}
+ const assetsQ=await client.query("SELECT p.cash_jpy+COALESCE((SELECT SUM(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END) FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE h.player_id=p.id AND h.quantity>0),0) AS assets_jpy FROM players p WHERE p.id=$1",[req.player.id,USDJPY_RATE]);
+ const outstandingQ=await client.query("SELECT COALESCE(SUM(principal_jpy),0)::bigint AS amount FROM bank_loans WHERE player_id=$1 AND status IN ('ACTIVE','OVERDUE')",[req.player.id]);
+ const limit=Math.min(bank.maxLoanJpy,Math.floor(Number(assetsQ.rows[0].assets_jpy)*bank.assetMultiple)),available=Math.max(0,limit-Number(outstandingQ.rows[0].amount));
+ if(amount>available){await client.query("ROLLBACK");return res.status(409).json({error:"LOAN_LIMIT_EXCEEDED",message:"この銀行で借りられる残りの上限は"+available.toLocaleString("ja-JP")+"円です。"})}
+ const created=await client.query("INSERT INTO bank_loans(player_id,bank_key,bank_name,principal_jpy,annual_interest_rate,term_days,due_at) VALUES($1,$2,$3,$4,$5,$6,now()+$6*interval '1 day') RETURNING *",[req.player.id,bank.key,bank.name,amount,bank.annualRate,term]);
+ await client.query("UPDATE players SET cash_jpy=cash_jpy+$1,updated_at=now() WHERE id=$2",[amount,req.player.id]);
+ await client.query("COMMIT");res.status(201).json({success:true,loan:created.rows[0],cashAddedJpy:amount});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
+app.post("/api/bank-loans/:id/repay",db,auth,async(req,res,next)=>{const client=await pool.connect();try{
+ await bankSchemaReady;await client.query("BEGIN");
+ const player=await client.query("SELECT id,cash_jpy FROM players WHERE id=$1 FOR UPDATE",[req.player.id]);
+ const q=await client.query("SELECT * FROM bank_loans WHERE id=$1 AND player_id=$2 AND status IN ('ACTIVE','OVERDUE') FOR UPDATE",[req.params.id,req.player.id]);
+ if(!q.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"BANK_LOAN_NOT_FOUND",message:"返済できる借入が見つかりません。"})}
+ const loan=q.rows[0],interest=bankLoanInterest(loan),total=Number(loan.principal_jpy)+interest,cash=Number(player.rows[0].cash_jpy);
+ if(cash<total){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_CASH",message:"返済に必要な仮想資金が足りません。必要額："+total.toLocaleString("ja-JP")+"円"})}
+ await client.query("UPDATE players SET cash_jpy=cash_jpy-$1,updated_at=now() WHERE id=$2",[total,req.player.id]);
+ await client.query("UPDATE bank_loans SET status='REPAID',repaid_at=now(),interest_paid_jpy=$1,total_repaid_jpy=$2 WHERE id=$3",[interest,total,loan.id]);
+ await client.query("COMMIT");res.json({success:true,principalJpy:Number(loan.principal_jpy),interestPaidJpy:interest,totalRepaidJpy:total});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
+
 app.post("/api/players",db,async(req,res,next)=>{try{const n=String(req.body.displayName||"").trim().replace(/\s+/g," "),a=req.body.avatarKey||"candlestick-chart",th=req.body.themeKey||"midnight-green",aa=["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"],tt=["midnight-green","blue-purple","light-gray","black-gold"];if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});if(!aa.includes(a)||!tt.includes(th))return res.status(400).json({error:"INVALID_PROFILE"});const token=crypto.randomBytes(32).toString("base64url");const q=await pool.query("INSERT INTO players(display_name,avatar_key,theme_key,access_token_hash) VALUES($1,$2,$3,$4) RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",[n,a,th,hash(token)]);res.status(201).json({player:q.rows[0],token})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.get("/api/companies",db,async(req,res,next)=>{try{const market=["JP","US"].includes(req.query.market)?req.query.market:null;const exchange=String(req.query.exchange||"").slice(0,30);const q=String(req.query.q||"").trim().slice(0,80);const sort=["name","price_asc","price_desc","change_desc","change_asc","volume_desc"].includes(req.query.sort)?req.query.sort:"name";const limit=Math.min(Math.max(Number(req.query.limit)||50,1),100);const offset=Math.max(0,Math.min(Number(req.query.offset)||0,10000));const values=[];const where=["c.is_listed=true"];if(market){values.push(market);where.push("c.market=$"+values.length)}if(exchange){values.push(exchange);where.push("c.exchange=$"+values.length)}if(q){values.push("%"+q+"%");where.push("(c.name ILIKE $"+values.length+" OR c.ticker ILIKE $"+values.length+" OR COALESCE(c.sector,'') ILIKE $"+values.length+")")}const countResult=await pool.query("SELECT COUNT(*)::int AS count FROM companies c WHERE "+where.join(" AND "),values);values.push(limit);const order={name:"c.name ASC",price_asc:"mq.price ASC NULLS LAST",price_desc:"mq.price DESC NULLS LAST",change_desc:"change_pct DESC NULLS LAST",change_asc:"change_pct ASC NULLS LAST",volume_desc:"mq.volume DESC NULLS LAST"}[sort];const sql="SELECT c.id,c.ticker,c.name,c.market,c.exchange,COALESCE(NULLIF(c.sector,''),NULLIF(c.metadata->>'sector',''),NULLIF(c.metadata->>'industry',''),'その他') AS sector,c.is_fictional,c.currency,mq.price,mq.previous_close,mq.volume,mq.quoted_at,mq.source,CASE WHEN mq.previous_close>0 THEN ROUND(((mq.price-mq.previous_close)/mq.previous_close*100)::numeric,2) ELSE NULL END AS change_pct FROM companies c LEFT JOIN LATERAL (SELECT price,previous_close,volume,quoted_at,source FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE "+where.join(" AND ")+" ORDER BY "+order+" LIMIT $"+values.length+" OFFSET $"+(values.length+1);values.push(offset);const result=await pool.query(sql,values);res.json({companies:result.rows,count:countResult.rows[0].count,offset,limit})}catch(e){next(e)}});
 app.get("/api/companies/:ticker/history",db,async(req,res,next)=>{try{
@@ -45,6 +84,22 @@ app.get("/api/companies/:ticker",db,async(req,res,next)=>{try{const ticker=Strin
 
 let USDJPY_RATE=150,USDJPY_RATE_DATE=null,USDJPY_RATE_FETCHED_AT=null;
 const TRADE_FEE_RATE=0.001;
+const BANKS=[
+ {key:"safety",name:"セーフティ銀行",annualRate:0.03,assetMultiple:0.5,maxLoanJpy:5000000,description:"低金利。審査は厳しめで、借入限度額は控えめ。"},
+ {key:"world",name:"ワールド銀行",annualRate:0.05,assetMultiple:2,maxLoanJpy:20000000,description:"標準的な金利と借入限度額。バランス重視。"},
+ {key:"challenge",name:"チャレンジ銀行",annualRate:0.08,assetMultiple:5,maxLoanJpy:50000000,description:"高金利。そのぶん大きな資金を借りやすい。"}
+];
+let bankSchemaReady=Promise.resolve();
+async function ensureBankSchema(){
+ if(!pool)return;
+ await pool.query("CREATE TABLE IF NOT EXISTS bank_loans(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,bank_key varchar(24) NOT NULL,bank_name varchar(80) NOT NULL,principal_jpy bigint NOT NULL CHECK(principal_jpy>0),annual_interest_rate numeric(8,6) NOT NULL,term_days integer NOT NULL CHECK(term_days IN (30,90,180,365)),borrowed_at timestamptz NOT NULL DEFAULT now(),due_at timestamptz NOT NULL,status varchar(16) NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','OVERDUE','REPAID')),repaid_at timestamptz,interest_paid_jpy bigint,total_repaid_jpy bigint)");
+ await pool.query("CREATE INDEX IF NOT EXISTS bank_loans_player_status_idx ON bank_loans(player_id,status,due_at)");
+}
+function bankLoanInterest(loan,now=Date.now()){
+ const elapsed=Math.max(0,(now-new Date(loan.borrowed_at).getTime())/86400000),term=Number(loan.term_days),principal=Number(loan.principal_jpy),rate=Number(loan.annual_interest_rate);
+ const regularDays=Math.min(elapsed,term),lateDays=Math.max(0,elapsed-term);
+ return Math.round(principal*rate*regularDays/365+principal*rate*2*lateDays/365);
+}
 async function refreshUsdJpyRate(){
  if(!pool)return;
  try{
@@ -549,4 +604,4 @@ async function generateSimulatedNews(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);bankSchemaReady=ensureBankSchema();bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000)});
