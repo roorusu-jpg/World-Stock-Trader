@@ -531,6 +531,27 @@ app.post("/api/metals/trade",db,auth,async(req,res,next)=>{const client=await po
  res.status(201).json({success:true,trade:trade.rows[0],realizedProfitJpy:realized,feeJpy:fee,totalJpy:total});
  }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
 
+
+app.post("/api/player/recover",db,async(req,res,next)=>{
+ const supplied=String(req.body.code||""),expected=process.env.PLAYER_RECOVERY_CODE||"";
+ if(!expected||supplied.length!==expected.length||!crypto.timingSafeEqual(Buffer.from(supplied),Buffer.from(expected)))return res.status(403).json({error:"INVALID_RECOVERY_CODE",message:"復旧コードが正しくありません。"});
+ const name=String(req.body.displayName||"").trim();
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  await client.query("CREATE TABLE IF NOT EXISTS player_recovery_claims(player_id uuid PRIMARY KEY REFERENCES players(id) ON DELETE CASCADE,claimed_at timestamptz NOT NULL DEFAULT now())");
+  const p=await client.query("SELECT id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at FROM players WHERE lower(display_name)=lower($1) FOR UPDATE",[name]);
+  if(!p.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"PLAYER_NOT_FOUND",message:"そのプレイヤー名は見つかりません。"});}
+  const used=await client.query("SELECT 1 FROM player_recovery_claims WHERE player_id=$1",[p.rows[0].id]);
+  if(used.rowCount){await client.query("ROLLBACK");return res.status(409).json({error:"RECOVERY_ALREADY_USED",message:"このプレイヤーの復旧コードは使用済みです。"});}
+  const token=crypto.randomBytes(32).toString("base64url");
+  await client.query("UPDATE players SET access_token_hash=$1,updated_at=now() WHERE id=$2",[hash(token),p.rows[0].id]);
+  await client.query("INSERT INTO player_recovery_claims(player_id) VALUES($1)",[p.rows[0].id]);
+  await client.query("COMMIT");
+  res.json({player:p.rows[0],token});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}
+});
+
 app.get("/api/me",db,auth,async(req,res)=>{const [h,t]=await Promise.all([pool.query("SELECT h.quantity,h.average_cost,c.ticker,c.name,c.market,c.currency FROM holdings h JOIN companies c ON c.id=h.company_id WHERE h.player_id=$1 AND h.quantity>0 ORDER BY c.name LIMIT 100",[req.player.id]),pool.query("SELECT COUNT(*)::int AS count FROM trades WHERE player_id=$1",[req.player.id])]);res.json({player:req.player,holdings:h.rows,tradeCount:t.rows[0].count})});
 app.patch("/api/profile",db,auth,async(req,res,next)=>{try{const sets=[],v=[];if(req.body.displayName!==undefined){const n=String(req.body.displayName).trim().replace(/\s+/g," ");if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});v.push(n);sets.push("display_name=$"+v.length)}if(req.body.avatarKey!==undefined){if(!["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"].includes(req.body.avatarKey))return res.status(400).json({error:"INVALID_AVATAR"});v.push(req.body.avatarKey);sets.push("avatar_key=$"+v.length)}if(req.body.themeKey!==undefined){if(!["midnight-green","blue-purple","light-gray","black-gold"].includes(req.body.themeKey))return res.status(400).json({error:"INVALID_THEME"});v.push(req.body.themeKey);sets.push("theme_key=$"+v.length)}if(!sets.length)return res.status(400).json({error:"NO_CHANGES"});sets.push("updated_at=now()");v.push(req.player.id);const q=await pool.query("UPDATE players SET "+sets.join(",")+" WHERE id=$"+v.length+" RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",v);res.json({player:q.rows[0]})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.patch("/api/tutorial",db,auth,async(req,res,next)=>{try{const status={completed:Boolean(req.body.completed),skipped:Boolean(req.body.skipped)};const q=await pool.query("UPDATE players SET tutorial_status=$1::jsonb,updated_at=now() WHERE id=$2 RETURNING tutorial_status",[JSON.stringify(status),req.player.id]);res.json({tutorialStatus:q.rows[0].tutorial_status})}catch(e){next(e)}});
