@@ -187,3 +187,12 @@
 .title-start b{margin-left:20px;font-size:18px}
 .title-screen-bottom>small{display:block;margin-top:14px;color:#72849a;font-size:9px;letter-spacing:2px}
 @media(max-width:700px){.title-screen{min-height:calc(100vh - 155px);padding:8px 0}.title-screen-art{min-height:420px;border-radius:15px}.market-ticker{top:14px;left:14px;right:14px;font-size:9px;gap:8px 14px}.title-globe{width:250px;top:37%}.title-chart{top:28%;right:2%;width:40%;height:28%;opacity:.55}.title-wordmark{top:55%;left:3%;right:3%}.title-wordmark h1{font-size:clamp(42px,12vw,68px)}.title-wordmark small{letter-spacing:2px}.title-screen-bottom p{letter-spacing:1px}}
+
+/* Unified navigation icon system */
+.side nav button{display:flex;align-items:center;gap:12px;min-height:43px;padding:10px 12px;font-size:12px;font-weight:600;letter-spacing:.02em;transition:background .18s ease,color .18s ease,border-color .18s ease}
+.side nav button .menu-icon{width:19px;height:19px;flex:0 0 19px;opacity:.78;transition:opacity .18s ease,transform .18s ease}
+.side nav button:hover .menu-icon{opacity:1;transform:translateY(-1px)}
+.side nav button.active{background:linear-gradient(100deg,#173a30,#102b25);box-shadow:inset 2px 0 0 var(--accent);color:var(--accent)}
+.side nav button.active .menu-icon{opacity:1;stroke-width:2}
+.side nav button span{line-height:1.35}
+@media(max-width:850px){.side nav{gap:4px;padding-bottom:2px}.side nav button{min-height:40px;gap:7px;padding:8px 10px}.side nav button .menu-icon{width:17px;height:17px;flex-basis:17px}}
