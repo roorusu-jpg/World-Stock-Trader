@@ -34,7 +34,20 @@ function renderTutorial(){
 }
 async function finish(skipped){try{await api("/api/tutorial",{method:"PATCH",body:JSON.stringify({completed:!skipped,skipped})})}catch{}renderHome()}
 function stat(a,b,c){return '<div class="stat"><label>'+a+'</label><b>'+b+'</b><small class="muted">'+c+'</small></div>'}
-function renderHome(){$("#title").textContent="ホーム";content.innerHTML='<div class="hero"><small>WELCOME TO THE GLOBAL MARKET</small><h1>世界のマーケットを、<br>自分の戦略で動かそう。</h1><p>架空企業が成長し、新しい会社が上場していく、みんなで遊ぶ世界共通の株式シミュレーション。</p></div><div class="stats">'+stat("総資産",money(player?.cash_jpy||1000000),"仮想資金・初期残高")+stat("保有銘柄","0 社","ポートフォリオ")+stat("累計損益","読み込み中…","確定損益＋含み損益＋配当金")+stat("プレイヤー順位","—","グローバルランキング")+'</div><div class="twocol"><div class="panel"><b>マーケット概況</b><p>架空企業の株価がゲーム内の業績や市場の動きに応じて毎分変動します。</p><div class="chart"></div></div><div class="panel"><b>開発ステータス</b><p>プレイヤー登録・名前の重複防止・プロフィール保存・仮想初期資金の保存が利用できます。</p><div class="notice">600銘柄の登録、仮想株価の自動変動を実装中。売買処理・ランキング集計は次の開発段階です。</div></div></div>';api("/api/portfolio").then(d=>{const el=content.querySelector(".stats .stat:nth-child(3) b");if(el){const n=Number(d.cumulativeProfitJpy||0);el.textContent=(n>0?"+":"")+money(n);el.style.color=n>0?"var(--up)":n<0?"var(--down)":""}}).catch(()=>{const el=content.querySelector(".stats .stat:nth-child(3) b");if(el)el.textContent="—"})}
+function renderHome(){
+ $("#title").textContent="ホーム";
+ content.innerHTML='<div class="hero"><small>WELCOME TO THE GLOBAL MARKET</small><h1>世界のマーケットを、<br>自分の戦略で動かそう。</h1><p>架空企業が成長し、新しい会社が上場していく、みんなで遊ぶ世界共通の株式シミュレーション。</p></div><div class="stats">'+stat("総資産","読み込み中…","現金＋保有株＋貴金属＋信用評価額－借入残高")+stat("保有銘柄","読み込み中…","ポートフォリオ")+stat("累計損益","読み込み中…","確定損益＋含み損益＋配当金")+stat("プレイヤー順位","—","グローバルランキング")+'</div><div class="twocol"><div class="panel"><b>マーケット概況</b><p>架空企業の株価がゲーム内の業績や市場の動きに応じて毎分変動します。</p><div class="chart"></div></div><div class="panel"><b>開発ステータス</b><p>プレイヤー登録・名前の重複防止・プロフィール保存・仮想初期資金の保存が利用できます。</p><div class="notice">600銘柄の登録、仮想株価の自動変動を実装中。売買処理・ランキング集計は次の開発段階です。</div></div></div>';
+ api("/api/portfolio").then(d=>{
+  const totalEl=content.querySelector(".stats .stat:nth-child(1) b");
+  if(totalEl)totalEl.textContent=money(d.totalAssetsJpy);
+  const holdingsEl=content.querySelector(".stats .stat:nth-child(2) b");
+  if(holdingsEl)holdingsEl.textContent=(d.holdings||[]).length+" 社";
+  const profitEl=content.querySelector(".stats .stat:nth-child(3) b");
+  if(profitEl){const n=Number(d.cumulativeProfitJpy||0);profitEl.textContent=(n>0?"+":"")+money(n);profitEl.style.color=n>0?"var(--up)":n<0?"var(--down)":""}
+ }).catch(()=>{
+  content.querySelectorAll(".stats .stat b").forEach(el=>{if(el.textContent==="読み込み中…")el.textContent="—"})
+ });
+}
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function companyLogo(ticker,name,extraClass=""){
  const key=String(ticker||name||"CO"),label=String(name||key);
