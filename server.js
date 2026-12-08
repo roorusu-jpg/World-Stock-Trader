@@ -140,6 +140,33 @@ async function processStopOrders(){
  finally{client.release()}
 }
 
+async function processDividends(){
+ if(!pool)return;
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201931) AS locked");
+  if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
+  const due=await client.query("SELECT r.id AS report_id,r.company_id,r.dividend_per_share,c.name,c.ticker,c.currency FROM company_financial_reports r JOIN companies c ON c.id=r.company_id WHERE r.published_at<=now()-interval '1 day' AND r.dividend_paid_at IS NULL ORDER BY r.published_at,r.company_id LIMIT 100 FOR UPDATE OF r SKIP LOCKED");
+  for(const r of due.rows){
+   const dps=Number(r.dividend_per_share||0),fx=r.currency==="USD"?USDJPY_SIMULATED:1;
+   if(dps>0){
+    const holders=await client.query("SELECT h.player_id,h.quantity FROM holdings h WHERE h.company_id=$1 AND h.quantity>0 ORDER BY h.player_id",[r.company_id]);
+    for(const h of holders.rows){
+     const qty=Number(h.quantity),amountJpy=Math.round(dps*qty*fx);
+     if(amountJpy<=0)continue;
+     const inserted=await client.query("INSERT INTO dividend_payments(report_id,player_id,company_id,quantity,dividend_per_share,currency,fx_rate,amount_jpy) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(report_id,player_id) DO NOTHING RETURNING amount_jpy",[r.report_id,h.player_id,r.company_id,qty,dps,r.currency,fx,amountJpy]);
+     if(inserted.rowCount)await client.query("UPDATE players SET cash_jpy=cash_jpy+$1,updated_at=now() WHERE id=$2",[amountJpy,h.player_id]);
+    }
+   }
+   await client.query("UPDATE company_financial_reports SET dividend_paid_at=now() WHERE id=$1",[r.report_id]);
+   if(dps>0)await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES('dividend',$1,$2,$3::jsonb,now(),now()+interval '7 days')",[r.name+"、配当金を支払い",r.name+"の配当基準に基づき、権利確定時点の保有株数に応じた配当金が支払われました。",JSON.stringify({ticker:r.ticker,category:"配当金",dividend_per_share:dps,currency:r.currency})]);
+  }
+  await client.query("COMMIT");
+  if(due.rowCount)console.log("Dividend reports processed:",due.rowCount);
+ }catch(e){await client.query("ROLLBACK");console.error("Dividend processing failed:",e.message)}
+ finally{client.release()}
+}
 async function processLimitOrders(){
  if(!pool)return;
  const client=await pool.connect();
@@ -239,6 +266,14 @@ app.get("/api/me",db,auth,async(req,res)=>{const [h,t]=await Promise.all([pool.q
 app.patch("/api/profile",db,auth,async(req,res,next)=>{try{const sets=[],v=[];if(req.body.displayName!==undefined){const n=String(req.body.displayName).trim().replace(/\s+/g," ");if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});v.push(n);sets.push("display_name=$"+v.length)}if(req.body.avatarKey!==undefined){if(!["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"].includes(req.body.avatarKey))return res.status(400).json({error:"INVALID_AVATAR"});v.push(req.body.avatarKey);sets.push("avatar_key=$"+v.length)}if(req.body.themeKey!==undefined){if(!["midnight-green","blue-purple","light-gray","black-gold"].includes(req.body.themeKey))return res.status(400).json({error:"INVALID_THEME"});v.push(req.body.themeKey);sets.push("theme_key=$"+v.length)}if(!sets.length)return res.status(400).json({error:"NO_CHANGES"});sets.push("updated_at=now()");v.push(req.player.id);const q=await pool.query("UPDATE players SET "+sets.join(",")+" WHERE id=$"+v.length+" RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",v);res.json({player:q.rows[0]})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.patch("/api/tutorial",db,auth,async(req,res,next)=>{try{const status={completed:Boolean(req.body.completed),skipped:Boolean(req.body.skipped)};const q=await pool.query("UPDATE players SET tutorial_status=$1::jsonb,updated_at=now() WHERE id=$2 RETURNING tutorial_status",[JSON.stringify(status),req.player.id]);res.json({tutorialStatus:q.rows[0].tutorial_status})}catch(e){next(e)}});
 app.get("/api/leaderboard",db,async(req,res,next)=>{try{const q=await pool.query("SELECT display_name,avatar_key,cash_jpy,created_at FROM players ORDER BY cash_jpy DESC,created_at ASC LIMIT 50");res.json({players:q.rows})}catch(e){next(e)}});
+app.get("/api/dividends",db,auth,async(req,res,next)=>{try{
+ const [summary,history,upcoming]=await Promise.all([
+  pool.query("SELECT COALESCE(SUM(amount_jpy),0)::bigint AS total_jpy,COUNT(*)::int AS payment_count,MAX(paid_at) AS last_paid_at FROM dividend_payments WHERE player_id=$1",[req.player.id]),
+  pool.query("SELECT d.quantity,d.dividend_per_share,d.currency,d.fx_rate,d.amount_jpy,d.paid_at,c.ticker,c.name,c.market FROM dividend_payments d JOIN companies c ON c.id=d.company_id WHERE d.player_id=$1 ORDER BY d.paid_at DESC LIMIT 100",[req.player.id]),
+  pool.query("SELECT r.fiscal_year,r.fiscal_quarter,r.published_at,c.ticker,c.name,c.market,c.currency,r.dividend_per_share,COALESCE(h.quantity,0) AS held_quantity,ROUND(r.dividend_per_share*COALESCE(h.quantity,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END)::bigint AS estimated_amount_jpy FROM company_financial_reports r JOIN companies c ON c.id=r.company_id LEFT JOIN holdings h ON h.company_id=c.id AND h.player_id=$1 WHERE r.published_at>now() AND r.dividend_paid_at IS NULL AND r.dividend_per_share>0 ORDER BY r.published_at LIMIT 100",[req.player.id,USDJPY_SIMULATED])
+ ]);
+ res.json({summary:summary.rows[0],history:history.rows,upcoming:upcoming.rows,usdJpy:USDJPY_SIMULATED});
+ }catch(e){next(e)}});
 app.get("/api/news",db,async(req,res,next)=>{try{
  const market=["JP","US"].includes(req.query.market)?req.query.market:null,values=[];
  const where=market?(values.push(market),"WHERE (c.market=$1 OR e.impact->>'market'=$1)"):"";
@@ -381,4 +416,4 @@ async function generateSimulatedNews(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000)});
