@@ -366,5 +366,18 @@ function renderGlossary(){
 
 const routes={home:renderHome,market:renderMarket,metals:renderMetals,portfolio:renderPortfolio,bank:renderBank,credit:renderCredit,news:renderNews,glossary:renderGlossary,dividends:renderDividends,ranking:renderRanking,profile:renderProfile,tutorial:renderTutorial};
 document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{document.querySelectorAll("[data-page]").forEach(x=>x.classList.remove("active"));b.classList.add("active");routes[b.dataset.page]()});
-async function boot(){try{if(tok()){const d=await api("/api/me");cache(d.player);themeApply(d.player.theme_key);renderHome();return}}catch{localStorage.removeItem(tokenKey);localStorage.removeItem(cacheKey)}renderSetup()}
+async function boot(){
+ if(tok()){
+  try{const d=await api("/api/me");cache(d.player);themeApply(d.player.theme_key);renderHome();return}
+  catch(e){
+   const cached=localStorage.getItem(cacheKey);
+   if(cached){try{player=JSON.parse(cached);themeApply(player.theme_key);renderHome();toast("サーバー接続に失敗しました。再読み込みしてね。");return}catch{}}
+   $("#title").textContent="接続エラー";
+   content.innerHTML='<div class="panel"><h2>プレイヤー情報を読み込めませんでした</h2><p>'+escapeHtml(e.message)+'</p><p>保存データを守るため、登録情報は削除していません。通信を確認して再読み込みしてください。</p><button class="btn" id="retryBoot">再読み込み</button></div>';
+   $("#retryBoot").onclick=()=>location.reload();
+   return;
+  }
+ }
+ renderSetup();
+}
 boot();
