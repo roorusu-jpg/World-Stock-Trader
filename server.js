@@ -41,10 +41,31 @@ app.get("/api/companies/:ticker/history",db,async(req,res,next)=>{try{
  const q=await pool.query("SELECT price,volume,quoted_at FROM (SELECT price,volume,quoted_at FROM market_quotes WHERE company_id=$1 AND quoted_at>=now()-$2::interval ORDER BY quoted_at DESC LIMIT 500) h ORDER BY quoted_at ASC",[company.rows[0].id,ranges[period]]);
  res.json({ticker,period,currency:company.rows[0].currency,history:q.rows});
  }catch(e){next(e)}});
-app.get("/api/companies/:ticker",db,async(req,res,next)=>{try{const ticker=String(req.params.ticker||"").slice(0,24);const c=await pool.query("SELECT id,ticker,name,market,exchange,sector,currency,metadata FROM companies WHERE ticker=$1 AND is_listed=true AND is_fictional=true",[ticker]);if(!c.rowCount)return res.status(404).json({error:"COMPANY_NOT_FOUND"});const company=c.rows[0];const [quote,reports]=await Promise.all([pool.query("SELECT price,previous_close,volume,quoted_at FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[company.id]),pool.query("SELECT fiscal_year,fiscal_quarter,revenue,operating_income,net_income,total_assets,total_debt,employees,eps,dividend_per_share,guidance,published_at,market_impact_pct FROM company_financial_reports WHERE company_id=$1 AND published_at<=now() ORDER BY fiscal_year DESC,fiscal_quarter DESC LIMIT 8",[company.id])]);res.json({company,quote:quote.rows[0]||null,fundamentals:company.metadata.fundamentals||{},reports:reports.rows})}catch(e){next(e)}});
+app.get("/api/companies/:ticker",db,async(req,res,next)=>{try{const ticker=String(req.params.ticker||"").slice(0,24);const c=await pool.query("SELECT id,ticker,name,market,exchange,sector,currency,metadata FROM companies WHERE ticker=$1 AND is_listed=true AND is_fictional=true",[ticker]);if(!c.rowCount)return res.status(404).json({error:"COMPANY_NOT_FOUND"});const company=c.rows[0];const [quote,reports]=await Promise.all([pool.query("SELECT price,previous_close,volume,quoted_at FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[company.id]),pool.query("SELECT fiscal_year,fiscal_quarter,revenue,operating_income,net_income,total_assets,total_debt,employees,eps,dividend_per_share,guidance,published_at,market_impact_pct FROM company_financial_reports WHERE company_id=$1 AND published_at<=now() ORDER BY fiscal_year DESC,fiscal_quarter DESC LIMIT 8",[company.id])]);res.json({company,quote:quote.rows[0]||null,fundamentals:company.metadata.fundamentals||{},reports:reports.rows,usdJpy:USDJPY_RATE,usdJpyDate:USDJPY_RATE_DATE})}catch(e){next(e)}});
 
-const USDJPY_SIMULATED=150;
+let USDJPY_RATE=150,USDJPY_RATE_DATE=null,USDJPY_RATE_FETCHED_AT=null;
 const TRADE_FEE_RATE=0.001;
+async function refreshUsdJpyRate(){
+ if(!pool)return;
+ try{
+  const response=await fetch("https://api.frankfurter.dev/v2/rate/usd/jpy",{headers:{"User-Agent":"WorldStockTrader/0.1"},signal:AbortSignal.timeout(12000)});
+  if(!response.ok)throw new Error("FX API returned "+response.status);
+  const data=await response.json(),rate=Number(data.rate);
+  if(!Number.isFinite(rate)||rate<=0)throw new Error("Invalid USD/JPY rate");
+  await pool.query("INSERT INTO exchange_rates(base_currency,quote_currency,rate,rate_date,fetched_at) VALUES('USD','JPY',$1,$2,now()) ON CONFLICT(base_currency,quote_currency) DO UPDATE SET rate=EXCLUDED.rate,rate_date=EXCLUDED.rate_date,fetched_at=now()",[rate,data.date]);
+  USDJPY_RATE=rate;USDJPY_RATE_DATE=data.date;USDJPY_RATE_FETCHED_AT=new Date().toISOString();
+  console.log("USD/JPY reference rate updated:",rate,data.date);
+ }catch(e){console.error("USD/JPY rate refresh failed; keeping last saved rate:",e.message)}
+}
+async function initializeUsdJpyRate(){
+ if(!pool)return;
+ try{
+  const q=await pool.query("SELECT rate,rate_date,fetched_at FROM exchange_rates WHERE base_currency='USD' AND quote_currency='JPY'");
+  if(q.rowCount){USDJPY_RATE=Number(q.rows[0].rate);USDJPY_RATE_DATE=String(q.rows[0].rate_date).slice(0,10);USDJPY_RATE_FETCHED_AT=q.rows[0].fetched_at}
+ }catch(e){console.error("Could not load saved USD/JPY rate:",e.message)}
+ await refreshUsdJpyRate();
+}
+app.get("/api/fx",db,async(req,res,next)=>{try{res.json({base:"USD",quote:"JPY",rate:USDJPY_RATE,date:USDJPY_RATE_DATE,fetchedAt:USDJPY_RATE_FETCHED_AT,source:"Frankfurter reference rates"})}catch(e){next(e)}});
 
 app.post("/api/orders",db,auth,async(req,res,next)=>{
  const client=await pool.connect();
@@ -58,7 +79,7 @@ app.post("/api/orders",db,auth,async(req,res,next)=>{
   const p=await client.query("SELECT id,cash_jpy FROM players WHERE id=$1 FOR UPDATE",[req.player.id]);
   const c=await client.query("SELECT id,ticker,name,currency FROM companies WHERE ticker=$1 AND is_listed=true AND is_fictional=true FOR SHARE",[ticker]);
   if(!p.rowCount||!c.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"COMPANY_NOT_FOUND",message:"銘柄が見つかりません。"})}
-  const company=c.rows[0],fx=company.currency==="USD"?USDJPY_SIMULATED:1;
+  const company=c.rows[0],fx=company.currency==="USD"?USDJPY_RATE:1;
   let cash=Number(p.rows[0].cash_jpy),reservedJpy=0;
   if(side==="BUY"){
    const reserveFactor=orderType==="STOP"?1.1:1;
@@ -74,7 +95,7 @@ app.post("/api/orders",db,auth,async(req,res,next)=>{
    const pending=await client.query("SELECT COALESCE(SUM(quantity),0) AS quantity FROM orders WHERE player_id=$1 AND company_id=$2 AND side='SELL' AND status='PENDING' AND order_type IN ('LIMIT','STOP')",[req.player.id,company.id]);
    if(held-Number(pending.rows[0].quantity)<quantity){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_SHARES",message:"他の待機中の売り注文を除くと、保有株数が足りません。"})}
   }
-  const o=await client.query("INSERT INTO orders(player_id,company_id,side,order_type,quantity,limit_price,validity,status) VALUES($1,$2,$3,$4,$5,$6,'GTC','PENDING') RETURNING id,side,order_type,quantity,limit_price,status,created_at",[req.player.id,company.id,side,orderType,quantity,triggerPrice]);
+  const o=await client.query("INSERT INTO orders(player_id,company_id,side,order_type,quantity,limit_price,validity,status,fx_rate) VALUES($1,$2,$3,$4,$5,$6,'GTC','PENDING',$7) RETURNING id,side,order_type,quantity,limit_price,status,created_at",[req.player.id,company.id,side,orderType,quantity,triggerPrice,fx]);
   await client.query("COMMIT");
   res.json({success:true,order:o.rows[0],reservedJpy,cashJpy:Math.round(cash)});
  }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}
@@ -90,13 +111,13 @@ app.delete("/api/orders/:id",db,auth,async(req,res,next)=>{
  const client=await pool.connect();
  try{
   await client.query("BEGIN");
-  const q=await client.query("SELECT o.id,o.side,o.order_type,o.quantity,o.limit_price,o.status,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.id=$1 AND o.player_id=$2 FOR UPDATE OF o",[req.params.id,req.player.id]);
+  const q=await client.query("SELECT o.id,o.side,o.order_type,o.quantity,o.limit_price,o.fx_rate,o.status,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.id=$1 AND o.player_id=$2 FOR UPDATE OF o",[req.params.id,req.player.id]);
   if(!q.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"ORDER_NOT_FOUND",message:"注文が見つかりません。"})}
   const o=q.rows[0];
   if(o.status!=="PENDING"){await client.query("ROLLBACK");return res.status(409).json({error:"ORDER_NOT_PENDING",message:"この注文はすでに待機中ではありません。"})}
   let refundJpy=0;
   if(o.side==="BUY"){
-   const fx=o.currency==="USD"?USDJPY_SIMULATED:1,factor=o.order_type==="STOP"?1.1:1,gross=Math.round(Number(o.limit_price)*Number(o.quantity)*fx*factor*100)/100;
+   const fx=Number(o.fx_rate)||(o.currency==="USD"?USDJPY_RATE:1),factor=o.order_type==="STOP"?1.1:1,gross=Math.round(Number(o.limit_price)*Number(o.quantity)*fx*factor*100)/100;
    refundJpy=gross+Math.round(gross*TRADE_FEE_RATE);
    await client.query("UPDATE players SET cash_jpy=cash_jpy+$1,updated_at=now() WHERE id=$2",[refundJpy,req.player.id]);
   }
@@ -112,13 +133,13 @@ async function processStopOrders(){
   await client.query("BEGIN");
   const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201930) AS locked");
   if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
-  const pending=await client.query("SELECT o.id,o.player_id,o.company_id,o.side,o.quantity,o.limit_price,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.status='PENDING' AND o.order_type='STOP' AND c.is_listed=true ORDER BY o.created_at LIMIT 200 FOR UPDATE OF o SKIP LOCKED");
+  const pending=await client.query("SELECT o.id,o.player_id,o.company_id,o.side,o.quantity,o.limit_price,o.fx_rate,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.status='PENDING' AND o.order_type='STOP' AND c.is_listed=true ORDER BY o.created_at LIMIT 200 FOR UPDATE OF o SKIP LOCKED");
   for(const o of pending.rows){
    const quote=await client.query("SELECT price FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[o.company_id]);
    if(!quote.rowCount)continue;
    const marketPrice=Number(quote.rows[0].price),stopPrice=Number(o.limit_price),triggered=o.side==="BUY"?marketPrice>=stopPrice:marketPrice<=stopPrice;
    if(!triggered)continue;
-   const qty=Number(o.quantity),fx=o.currency==="USD"?USDJPY_SIMULATED:1,grossJpy=Math.round(marketPrice*qty*fx*100)/100,feeJpy=Math.round(grossJpy*TRADE_FEE_RATE),grossNative=marketPrice*qty,feeNative=Math.round(grossNative*TRADE_FEE_RATE*100)/100;
+   const qty=Number(o.quantity),fx=Number(o.fx_rate)||(o.currency==="USD"?USDJPY_RATE:1),grossJpy=Math.round(marketPrice*qty*fx*100)/100,feeJpy=Math.round(grossJpy*TRADE_FEE_RATE),grossNative=marketPrice*qty,feeNative=Math.round(grossNative*TRADE_FEE_RATE*100)/100;
    const holding=await client.query("SELECT quantity,average_cost,average_cost_jpy FROM holdings WHERE player_id=$1 AND company_id=$2 FOR UPDATE",[o.player_id,o.company_id]),held=holding.rowCount?Number(holding.rows[0].quantity):0;
    if(o.side==="BUY"){
     const reserveGross=Math.round(stopPrice*qty*fx*1.1*100)/100,reserve=reserveGross+Math.round(reserveGross*TRADE_FEE_RATE),actual=grossJpy+feeJpy;
@@ -149,7 +170,7 @@ async function processDividends(){
   if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
   const due=await client.query("SELECT r.id AS report_id,r.company_id,r.dividend_per_share,c.name,c.ticker,c.currency FROM company_financial_reports r JOIN companies c ON c.id=r.company_id WHERE r.published_at<=now()-interval '1 day' AND r.dividend_paid_at IS NULL ORDER BY r.published_at,r.company_id LIMIT 100 FOR UPDATE OF r SKIP LOCKED");
   for(const r of due.rows){
-   const dps=Number(r.dividend_per_share||0),fx=r.currency==="USD"?USDJPY_SIMULATED:1;
+   const dps=Number(r.dividend_per_share||0),fx=r.currency==="USD"?USDJPY_RATE:1;
    if(dps>0){
     const holders=await client.query("SELECT h.player_id,h.quantity FROM holdings h WHERE h.company_id=$1 AND h.quantity>0 ORDER BY h.player_id",[r.company_id]);
     for(const h of holders.rows){
@@ -172,8 +193,8 @@ async function captureAssetSnapshots(){
  try{
   const q=await pool.query(`INSERT INTO player_asset_snapshots(player_id,captured_at,cash_jpy,stock_value_jpy,total_assets_jpy)
    SELECT p.id,date_trunc('minute',now()),p.cash_jpy,
-    COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN ${USDJPY_SIMULATED} ELSE 1 END)),0)::bigint,
-    (p.cash_jpy+COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN ${USDJPY_SIMULATED} ELSE 1 END)),0))::bigint
+    COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN ${USDJPY_RATE} ELSE 1 END)),0)::bigint,
+    (p.cash_jpy+COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN ${USDJPY_RATE} ELSE 1 END)),0))::bigint
    FROM players p LEFT JOIN holdings h ON h.player_id=p.id AND h.quantity>0
    LEFT JOIN companies c ON c.id=h.company_id
    LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true
@@ -189,14 +210,14 @@ async function processLimitOrders(){
   await client.query("BEGIN");
   const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201929) AS locked");
   if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
-  const pending=await client.query("SELECT o.id,o.player_id,o.company_id,o.side,o.quantity,o.limit_price,c.ticker,c.name,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.status='PENDING' AND o.order_type='LIMIT' AND c.is_listed=true ORDER BY o.created_at LIMIT 200 FOR UPDATE OF o SKIP LOCKED");
+  const pending=await client.query("SELECT o.id,o.player_id,o.company_id,o.side,o.quantity,o.limit_price,o.fx_rate,c.ticker,c.name,c.currency FROM orders o JOIN companies c ON c.id=o.company_id WHERE o.status='PENDING' AND o.order_type='LIMIT' AND c.is_listed=true ORDER BY o.created_at LIMIT 200 FOR UPDATE OF o SKIP LOCKED");
   for(const o of pending.rows){
    const quote=await client.query("SELECT price FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[o.company_id]);
    if(!quote.rowCount)continue;
    const marketPrice=Number(quote.rows[0].price),limitPrice=Number(o.limit_price);
    if(o.side==="BUY"?marketPrice>limitPrice:marketPrice<limitPrice)continue;
    const fillPrice=o.side==="BUY"?Math.min(marketPrice,limitPrice):Math.max(marketPrice,limitPrice);
-   const qty=Number(o.quantity),fx=o.currency==="USD"?USDJPY_SIMULATED:1;
+   const qty=Number(o.quantity),fx=Number(o.fx_rate)||(o.currency==="USD"?USDJPY_RATE:1);
    const grossNative=fillPrice*qty,feeNative=Math.round(grossNative*TRADE_FEE_RATE*100)/100;
    const grossJpy=Math.round(grossNative*fx*100)/100,feeJpy=Math.round(grossJpy*TRADE_FEE_RATE);
    const player=await client.query("SELECT cash_jpy FROM players WHERE id=$1 FOR UPDATE",[o.player_id]);
@@ -238,7 +259,7 @@ app.post("/api/trade",db,auth,async(req,res,next)=>{
   if(!c.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"COMPANY_NOT_FOUND",message:"銘柄が見つかりません。"})}
   const company=c.rows[0],quote=await client.query("SELECT price FROM market_quotes WHERE company_id=$1 ORDER BY quoted_at DESC LIMIT 1",[company.id]);
   if(!quote.rowCount){await client.query("ROLLBACK");return res.status(409).json({error:"NO_QUOTE",message:"現在この銘柄の株価を取得できません。"})}
-  const price=Number(quote.rows[0].price),fx=company.currency==="USD"?USDJPY_SIMULATED:1;
+  const price=Number(quote.rows[0].price),fx=company.currency==="USD"?USDJPY_RATE:1;
   const grossNative=price*quantity,feeNative=Math.round(grossNative*TRADE_FEE_RATE*100)/100;
   const grossJpy=Math.round(grossNative*fx*100)/100,feeJpy=Math.round(grossJpy*TRADE_FEE_RATE);
   const holding=await client.query("SELECT quantity,average_cost,average_cost_jpy FROM holdings WHERE player_id=$1 AND company_id=$2 FOR UPDATE",[req.player.id,company.id]);
@@ -275,19 +296,19 @@ app.get("/api/assets/history",db,auth,async(req,res,next)=>{try{
   (p.cash_jpy+COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END)),0))::bigint
   FROM players p LEFT JOIN holdings h ON h.player_id=p.id AND h.quantity>0 LEFT JOIN companies c ON c.id=h.company_id
   LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true
-  WHERE p.id=$1 GROUP BY p.id ON CONFLICT(player_id,captured_at) DO UPDATE SET cash_jpy=EXCLUDED.cash_jpy,stock_value_jpy=EXCLUDED.stock_value_jpy,total_assets_jpy=EXCLUDED.total_assets_jpy`,[req.player.id,USDJPY_SIMULATED]);
+  WHERE p.id=$1 GROUP BY p.id ON CONFLICT(player_id,captured_at) DO UPDATE SET cash_jpy=EXCLUDED.cash_jpy,stock_value_jpy=EXCLUDED.stock_value_jpy,total_assets_jpy=EXCLUDED.total_assets_jpy`,[req.player.id,USDJPY_RATE]);
  const q=await pool.query("SELECT captured_at,cash_jpy,stock_value_jpy,total_assets_jpy FROM player_asset_snapshots WHERE player_id=$1 AND captured_at>=now()-$2::interval ORDER BY captured_at ASC LIMIT 1000",[req.player.id,ranges[period]]);
  res.json({period,history:q.rows});
  }catch(e){next(e)}});
 app.get("/api/portfolio",db,auth,async(req,res,next)=>{try{
  const [p,h,t]=await Promise.all([
   pool.query("SELECT cash_jpy FROM players WHERE id=$1",[req.player.id]),
-  pool.query("SELECT c.ticker,c.name,c.market,c.currency,h.quantity,h.average_cost_jpy,COALESCE(q.price,0) AS price,COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END AS current_value_jpy,(COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END-h.average_cost_jpy)*h.quantity AS unrealized_profit_jpy FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE h.player_id=$1 AND h.quantity>0 ORDER BY current_value_jpy DESC",[req.player.id,USDJPY_SIMULATED]),
+  pool.query("SELECT c.ticker,c.name,c.market,c.currency,h.quantity,h.average_cost_jpy,COALESCE(q.price,0) AS price,COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END AS current_value_jpy,(COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END-h.average_cost_jpy)*h.quantity AS unrealized_profit_jpy FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE h.player_id=$1 AND h.quantity>0 ORDER BY current_value_jpy DESC",[req.player.id,USDJPY_RATE]),
   pool.query("SELECT t.side,t.quantity,t.price,t.fee,t.fx_rate,t.total_jpy,t.realized_profit_jpy,t.executed_at,c.ticker,c.name,c.currency FROM trades t JOIN companies c ON c.id=t.company_id WHERE t.player_id=$1 ORDER BY t.executed_at DESC LIMIT 100",[req.player.id])
  ]);
  const holdings=h.rows.map(x=>({...x,average_cost_jpy:Number(x.average_cost_jpy),market_value_jpy:Number(x.current_value_jpy),unrealized_profit_jpy:Number(x.unrealized_profit_jpy)}));
  const stockValue=holdings.reduce((a,x)=>a+x.market_value_jpy,0),cash=Number(p.rows[0]?.cash_jpy||0);
- res.json({cashJpy:cash,stockValueJpy:Math.round(stockValue),totalAssetsJpy:Math.round(cash+stockValue),unrealizedProfitJpy:Math.round(holdings.reduce((a,x)=>a+x.unrealized_profit_jpy,0)),holdings,trades:t.rows,usdJpy:USDJPY_SIMULATED,feeRate:TRADE_FEE_RATE});
+ res.json({cashJpy:cash,stockValueJpy:Math.round(stockValue),totalAssetsJpy:Math.round(cash+stockValue),unrealizedProfitJpy:Math.round(holdings.reduce((a,x)=>a+x.unrealized_profit_jpy,0)),holdings,trades:t.rows,usdJpy:USDJPY_RATE,usdJpyDate:USDJPY_RATE_DATE,feeRate:TRADE_FEE_RATE});
  }catch(e){next(e)}});
 app.get("/api/me",db,auth,async(req,res)=>{const [h,t]=await Promise.all([pool.query("SELECT h.quantity,h.average_cost,c.ticker,c.name,c.market,c.currency FROM holdings h JOIN companies c ON c.id=h.company_id WHERE h.player_id=$1 AND h.quantity>0 ORDER BY c.name LIMIT 100",[req.player.id]),pool.query("SELECT COUNT(*)::int AS count FROM trades WHERE player_id=$1",[req.player.id])]);res.json({player:req.player,holdings:h.rows,tradeCount:t.rows[0].count})});
 app.patch("/api/profile",db,auth,async(req,res,next)=>{try{const sets=[],v=[];if(req.body.displayName!==undefined){const n=String(req.body.displayName).trim().replace(/\s+/g," ");if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});v.push(n);sets.push("display_name=$"+v.length)}if(req.body.avatarKey!==undefined){if(!["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket"].includes(req.body.avatarKey))return res.status(400).json({error:"INVALID_AVATAR"});v.push(req.body.avatarKey);sets.push("avatar_key=$"+v.length)}if(req.body.themeKey!==undefined){if(!["midnight-green","blue-purple","light-gray","black-gold"].includes(req.body.themeKey))return res.status(400).json({error:"INVALID_THEME"});v.push(req.body.themeKey);sets.push("theme_key=$"+v.length)}if(!sets.length)return res.status(400).json({error:"NO_CHANGES"});sets.push("updated_at=now()");v.push(req.player.id);const q=await pool.query("UPDATE players SET "+sets.join(",")+" WHERE id=$"+v.length+" RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",v);res.json({player:q.rows[0]})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
@@ -297,9 +318,9 @@ app.get("/api/dividends",db,auth,async(req,res,next)=>{try{
  const [summary,history,upcoming]=await Promise.all([
   pool.query("SELECT COALESCE(SUM(amount_jpy),0)::bigint AS total_jpy,COUNT(*)::int AS payment_count,MAX(paid_at) AS last_paid_at FROM dividend_payments WHERE player_id=$1",[req.player.id]),
   pool.query("SELECT d.quantity,d.dividend_per_share,d.currency,d.fx_rate,d.amount_jpy,d.paid_at,c.ticker,c.name,c.market FROM dividend_payments d JOIN companies c ON c.id=d.company_id WHERE d.player_id=$1 ORDER BY d.paid_at DESC LIMIT 100",[req.player.id]),
-  pool.query("SELECT r.fiscal_year,r.fiscal_quarter,r.published_at,c.ticker,c.name,c.market,c.currency,r.dividend_per_share,COALESCE(h.quantity,0) AS held_quantity,ROUND(r.dividend_per_share*COALESCE(h.quantity,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END)::bigint AS estimated_amount_jpy FROM company_financial_reports r JOIN companies c ON c.id=r.company_id LEFT JOIN holdings h ON h.company_id=c.id AND h.player_id=$1 WHERE r.published_at>now() AND r.dividend_paid_at IS NULL AND r.dividend_per_share>0 ORDER BY r.published_at LIMIT 100",[req.player.id,USDJPY_SIMULATED])
+  pool.query("SELECT r.fiscal_year,r.fiscal_quarter,r.published_at,c.ticker,c.name,c.market,c.currency,r.dividend_per_share,COALESCE(h.quantity,0) AS held_quantity,ROUND(r.dividend_per_share*COALESCE(h.quantity,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END)::bigint AS estimated_amount_jpy FROM company_financial_reports r JOIN companies c ON c.id=r.company_id LEFT JOIN holdings h ON h.company_id=c.id AND h.player_id=$1 WHERE r.published_at>now() AND r.dividend_paid_at IS NULL AND r.dividend_per_share>0 ORDER BY r.published_at LIMIT 100",[req.player.id,USDJPY_RATE])
  ]);
- res.json({summary:summary.rows[0],history:history.rows,upcoming:upcoming.rows,usdJpy:USDJPY_SIMULATED});
+ res.json({summary:summary.rows[0],history:history.rows,upcoming:upcoming.rows,usdJpy:USDJPY_RATE,usdJpyDate:USDJPY_RATE_DATE});
  }catch(e){next(e)}});
 app.get("/api/news",db,async(req,res,next)=>{try{
  const market=["JP","US"].includes(req.query.market)?req.query.market:null,values=[];
@@ -443,4 +464,4 @@ async function generateSimulatedNews(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>applyEarningsImpacts(),7000);setInterval(()=>applyEarningsImpacts(),30000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),300000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000)});
