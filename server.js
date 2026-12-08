@@ -292,8 +292,8 @@ app.get("/api/assets/history",db,auth,async(req,res,next)=>{try{
  const period=String(req.query.period||"1M"),ranges={"1D":"1 day","1W":"7 days","1M":"30 days","3M":"90 days","1Y":"365 days","ALL":"10 years"};
  if(!ranges[period])return res.status(400).json({error:"INVALID_PERIOD"});
  await pool.query(`INSERT INTO player_asset_snapshots(player_id,captured_at,cash_jpy,stock_value_jpy,total_assets_jpy)
-  SELECT p.id,date_trunc('minute',now()),p.cash_jpy,COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END)),0)::bigint,
-  (p.cash_jpy+COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END)),0))::bigint
+  SELECT p.id,date_trunc('minute',now()),p.cash_jpy,COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)),0)::bigint,
+  (p.cash_jpy+COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)),0))::bigint
   FROM players p LEFT JOIN holdings h ON h.player_id=p.id AND h.quantity>0 LEFT JOIN companies c ON c.id=h.company_id
   LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true
   WHERE p.id=$1 GROUP BY p.id ON CONFLICT(player_id,captured_at) DO UPDATE SET cash_jpy=EXCLUDED.cash_jpy,stock_value_jpy=EXCLUDED.stock_value_jpy,total_assets_jpy=EXCLUDED.total_assets_jpy`,[req.player.id,USDJPY_RATE]);
@@ -303,7 +303,7 @@ app.get("/api/assets/history",db,auth,async(req,res,next)=>{try{
 app.get("/api/portfolio",db,auth,async(req,res,next)=>{try{
  const [p,h,t]=await Promise.all([
   pool.query("SELECT cash_jpy FROM players WHERE id=$1",[req.player.id]),
-  pool.query("SELECT c.ticker,c.name,c.market,c.currency,h.quantity,h.average_cost_jpy,COALESCE(q.price,0) AS price,COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END AS current_value_jpy,(COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END-h.average_cost_jpy)*h.quantity AS unrealized_profit_jpy FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE h.player_id=$1 AND h.quantity>0 ORDER BY current_value_jpy DESC",[req.player.id,USDJPY_RATE]),
+  pool.query("SELECT c.ticker,c.name,c.market,c.currency,h.quantity,h.average_cost_jpy,COALESCE(q.price,0) AS price,COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END AS current_value_jpy,(COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END-h.average_cost_jpy)*h.quantity AS unrealized_profit_jpy FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE h.player_id=$1 AND h.quantity>0 ORDER BY current_value_jpy DESC",[req.player.id,USDJPY_RATE]),
   pool.query("SELECT t.side,t.quantity,t.price,t.fee,t.fx_rate,t.total_jpy,t.realized_profit_jpy,t.executed_at,c.ticker,c.name,c.currency FROM trades t JOIN companies c ON c.id=t.company_id WHERE t.player_id=$1 ORDER BY t.executed_at DESC LIMIT 100",[req.player.id])
  ]);
  const holdings=h.rows.map(x=>({...x,average_cost_jpy:Number(x.average_cost_jpy),market_value_jpy:Number(x.current_value_jpy),unrealized_profit_jpy:Number(x.unrealized_profit_jpy)}));
@@ -318,7 +318,7 @@ app.get("/api/dividends",db,auth,async(req,res,next)=>{try{
  const [summary,history,upcoming]=await Promise.all([
   pool.query("SELECT COALESCE(SUM(amount_jpy),0)::bigint AS total_jpy,COUNT(*)::int AS payment_count,MAX(paid_at) AS last_paid_at FROM dividend_payments WHERE player_id=$1",[req.player.id]),
   pool.query("SELECT d.quantity,d.dividend_per_share,d.currency,d.fx_rate,d.amount_jpy,d.paid_at,c.ticker,c.name,c.market FROM dividend_payments d JOIN companies c ON c.id=d.company_id WHERE d.player_id=$1 ORDER BY d.paid_at DESC LIMIT 100",[req.player.id]),
-  pool.query("SELECT r.fiscal_year,r.fiscal_quarter,r.published_at,c.ticker,c.name,c.market,c.currency,r.dividend_per_share,COALESCE(h.quantity,0) AS held_quantity,ROUND(r.dividend_per_share*COALESCE(h.quantity,0)*CASE WHEN c.currency='USD' THEN $2 ELSE 1 END)::bigint AS estimated_amount_jpy FROM company_financial_reports r JOIN companies c ON c.id=r.company_id LEFT JOIN holdings h ON h.company_id=c.id AND h.player_id=$1 WHERE r.published_at>now() AND r.dividend_paid_at IS NULL AND r.dividend_per_share>0 ORDER BY r.published_at LIMIT 100",[req.player.id,USDJPY_RATE])
+  pool.query("SELECT r.fiscal_year,r.fiscal_quarter,r.published_at,c.ticker,c.name,c.market,c.currency,r.dividend_per_share,COALESCE(h.quantity,0) AS held_quantity,ROUND(r.dividend_per_share*COALESCE(h.quantity,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)::bigint AS estimated_amount_jpy FROM company_financial_reports r JOIN companies c ON c.id=r.company_id LEFT JOIN holdings h ON h.company_id=c.id AND h.player_id=$1 WHERE r.published_at>now() AND r.dividend_paid_at IS NULL AND r.dividend_per_share>0 ORDER BY r.published_at LIMIT 100",[req.player.id,USDJPY_RATE])
  ]);
  res.json({summary:summary.rows[0],history:history.rows,upcoming:upcoming.rows,usdJpy:USDJPY_RATE,usdJpyDate:USDJPY_RATE_DATE});
  }catch(e){next(e)}});
