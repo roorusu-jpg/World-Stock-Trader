@@ -384,7 +384,7 @@ function renderGlossary(){
 }
 
 const routes={home:renderHome,market:renderMarket,metals:renderMetals,portfolio:renderPortfolio,bank:renderBank,credit:renderCredit,news:renderNews,glossary:renderGlossary,dividends:renderDividends,ranking:renderRanking,profile:renderProfile,tutorial:renderTutorial};
-document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{document.querySelectorAll("[data-page]").forEach(x=>x.classList.remove("active"));b.classList.add("active");routes[b.dataset.page]()});
+document.addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(!b)return;const page=b.dataset.page,render=routes[page];if(typeof render!=="function")return;document.querySelectorAll("[data-page]").forEach(x=>x.classList.toggle("active",x===b));try{const result=render();if(result&&typeof result.catch==="function")result.catch(err=>toast(err.message||"画面を開けませんでした"))}catch(err){console.error("Page render failed:",page,err);toast("画面を開けませんでした。再読み込みしてください。")}});
 function renderTitleScreen(){
  $("#title").textContent="World Stock Trader";
  $("#user").textContent="GLOBAL MARKET";
