@@ -690,6 +690,14 @@ app.get("/api/crypto",db,auth,async(req,res,next)=>{try{
  ]);
  res.json({quotes:quotes.rows.map(q=>({...q,issued_supply:CRYPTOS.find(c=>c.symbol===q.symbol)?.issuedSupply||0})),holdings:holdings.rows,trades:trades.rows,cashJpy:Number(cash.rows[0]?.cash_jpy||0),feeRate:TRADE_FEE_RATE,updatedAt:new Date().toISOString()});
  }catch(e){next(e)}});
+app.get("/api/crypto/:symbol/history",db,auth,async(req,res,next)=>{try{
+ await cryptoSchemaReady;
+ const symbol=String(req.params.symbol||"").toUpperCase(),period=String(req.query.period||"1D");
+ if(!CRYPTOS.some(c=>c.symbol===symbol))return res.status(404).json({error:"CRYPTO_NOT_FOUND",message:"コインが見つかりません。"});
+ const config={"1D":{bucket:300,interval:"1 day"},"1W":{bucket:3600,interval:"7 days"},"1M":{bucket:21600,interval:"30 days"},"30D":{bucket:86400,interval:"30 days"}}[period]||{bucket:300,interval:"1 day"};
+ const q=await pool.query("SELECT json_agg(json_build_object('open_jpy',g.open_price,'high_jpy',g.high_price,'low_jpy',g.low_price,'close_jpy',g.close_price,'price_jpy',g.close_price,'quoted_at',g.bucket_at) ORDER BY g.bucket_at) AS history FROM (SELECT to_timestamp(floor(extract(epoch FROM quoted_at)/$3::numeric)*$3::numeric) AS bucket_at,(array_agg(price_jpy ORDER BY quoted_at ASC))[1] AS open_price,MAX(price_jpy) AS high_price,MIN(price_jpy) AS low_price,(array_agg(price_jpy ORDER BY quoted_at DESC))[1] AS close_price FROM crypto_price_history WHERE symbol=$1 AND quoted_at>=now()-$2::interval GROUP BY 1) g",[symbol,config.interval,config.bucket]);
+ res.json({symbol,period,history:q.rows[0]?.history||[]});
+ }catch(e){next(e)}});
 app.post("/api/crypto/trade",db,auth,async(req,res,next)=>{const client=await pool.connect();try{
  await cryptoSchemaReady;
  const symbol=String(req.body.symbol||""),side=String(req.body.side||""),quantity=Number(req.body.quantity);
