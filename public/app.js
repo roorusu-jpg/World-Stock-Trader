@@ -383,7 +383,18 @@ function renderGlossary(){
  search.oninput=draw;category.onchange=draw;draw();
 }
 
-const routes={home:renderHome,market:renderMarket,metals:renderMetals,portfolio:renderPortfolio,bank:renderBank,credit:renderCredit,news:renderNews,glossary:renderGlossary,dividends:renderDividends,ranking:renderRanking,profile:renderProfile,tutorial:renderTutorial};
+
+async function renderCalendar(){
+ $("#title").textContent="経済カレンダー";
+ content.innerHTML='<div class="market-wrap"><div class="market-heading"><div><small>GLOBAL ECONOMIC SCHEDULE</small><h2>経済カレンダー</h2><p>予定された経済指標・金融政策の発表と、発表後のゲーム内市場反応を確認できます。</p></div></div><div class="calendar-legend"><span><b class="importance high">高</b> 重要度：高</span><span><b class="importance medium">中</b> 重要度：中</span><span><b class="importance low">低</b> 重要度：低</span></div><div id="economicCalendarList"><div class="panel">イベントを読み込み中…</div></div><p class="market-footnote">※掲載日時・発表内容・市場反応はゲーム内の架空シミュレーションです。現実の経済指標の発表予定や市場予測ではありません。日時は日本時間で表示します。</p></div>';
+ try{
+  const d=await api("/api/economic-calendar"),events=d.events||[],groups=new Map();
+  events.forEach(ev=>{const key=new Date(ev.event_date).toLocaleDateString("ja-JP",{year:"numeric",month:"long",day:"numeric",weekday:"short",timeZone:"Asia/Tokyo"});if(!groups.has(key))groups.set(key,[]);groups.get(key).push(ev)});
+  $("#economicCalendarList").innerHTML=events.length?Array.from(groups.entries()).map(([day,items])=>'<section class="calendar-day"><h3>'+escapeHtml(day)+'</h3>'+items.map(ev=>{const dt=new Date(ev.event_date),published=ev.status==="PUBLISHED";return '<article class="calendar-event '+(published?'published':'')+'"><div class="calendar-time">'+dt.toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit",timeZone:"Asia/Tokyo"})+'</div><div class="calendar-event-main"><div class="calendar-event-top"><span class="calendar-country">'+escapeHtml(ev.country)+' / '+escapeHtml(ev.market)+'</span><b class="importance '+(ev.importance==="高"?"high":ev.importance==="中"?"medium":"low")+'">'+escapeHtml(ev.importance)+'</b><span class="calendar-status">'+(published?"発表済み":"発表予定")+'</span></div><h4>'+escapeHtml(ev.event_name)+'</h4><p>'+escapeHtml(ev.description)+'</p>'+(published?'<div class="calendar-result"><b>結果：</b>'+escapeHtml(ev.actual_result||"発表済み")+' <span class="'+(Number(ev.market_impact_pct)>=0?"up":"down")+'">市場反応 '+(Number(ev.market_impact_pct)>0?"+":"")+Number(ev.market_impact_pct).toFixed(3)+'%</span></div>':'')+'</div></article>'}).join("")+'</section>').join(""):'<div class="panel">現在表示できるイベントはありません。</div>';
+ }catch(e){$("#economicCalendarList").innerHTML='<div class="panel"><h3>経済カレンダーを読み込めませんでした</h3><p>'+escapeHtml(e.message)+'</p></div>'}
+}
+
+const routes={calendar:renderCalendar,home:renderHome,market:renderMarket,metals:renderMetals,portfolio:renderPortfolio,bank:renderBank,credit:renderCredit,news:renderNews,glossary:renderGlossary,dividends:renderDividends,ranking:renderRanking,profile:renderProfile,tutorial:renderTutorial};
 document.addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(!b)return;const page=b.dataset.page,render=routes[page];if(typeof render!=="function")return;document.querySelectorAll("[data-page]").forEach(x=>x.classList.toggle("active",x===b));try{const result=render();if(result&&typeof result.catch==="function")result.catch(err=>{console.error("Page render failed:",page,err);toast("画面エラー: "+(err.message||"原因不明"))})}catch(err){console.error("Page render failed:",page,err);toast("画面エラー: "+(err.message||"原因不明"))}});
 function renderTitleScreen(){
  $("#title").textContent="World Stock Trader";
