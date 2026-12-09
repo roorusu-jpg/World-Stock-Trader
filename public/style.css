@@ -297,3 +297,11 @@
 .company-cell[data-company-ticker]:hover{opacity:.82}
 .company-cell[data-company-ticker] b{text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color .15s ease}
 .company-cell[data-company-ticker]:hover b{text-decoration-color:var(--accent)}
+
+
+/* Quick quantity controls for stock trading */
+.trade-quick-quantities{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
+.trade-quick-quantities button{border:1px solid var(--line);border-radius:8px;padding:8px 11px;background:var(--bg);color:var(--text);font-size:12px;font-weight:700;cursor:pointer}
+.trade-quick-quantities button:hover{border-color:var(--accent);color:var(--accent)}
+.trade-quick-quantities button[data-trade-max]{background:var(--side-active);border-color:var(--accent);color:var(--accent)}
+#tradeAvailableHint{display:block;margin-top:8px;font-size:11px}
