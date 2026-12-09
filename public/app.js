@@ -520,5 +520,5 @@ async function enterGame(){
  }
  renderSetup();
 }
-function boot(){renderTitleScreen()}
+function boot(){try{const saved=localStorage.getItem(cacheKey);if(saved){const p=JSON.parse(saved);if(p&&p.theme_key)themeApply(p.theme_key)}}catch(e){console.warn("Saved theme could not be applied:",e)}renderTitleScreen()}
 boot();
