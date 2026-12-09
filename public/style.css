@@ -259,3 +259,6 @@
 
 /* Keep the three crypto assets in a vertical list on every screen size */
 .crypto-grid{grid-template-columns:minmax(0,1fr)}
+
+/* Crypto issuance amount */
+.crypto-supply{display:block;margin-top:8px;color:var(--muted);font-size:.82rem;font-weight:600}
