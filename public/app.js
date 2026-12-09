@@ -133,9 +133,25 @@ function companyProfileFacts(c){
  const jp=["東京都","大阪府","愛知県","神奈川県","福岡県","京都府","北海道","兵庫県"],us=["ニューヨーク州","カリフォルニア州","テキサス州","ワシントン州","イリノイ州","マサチューセッツ州"];
  return {shares:(10000000+(seed%49000000))*100,headquarters:pick(c.market==="US"?us:jp,8),founded:1965+(seed%58),business:p.business,products:p.products,feature:p.feature};
 }
+let companyPageState=null;
+function restoreCompanyPage(){
+ if(!companyPageState)return;
+ const saved=companyPageState;companyPageState=null;
+ content.replaceChildren(saved.fragment);
+ $("#title").textContent=saved.title;
+ window.scrollTo(saved.scrollX,saved.scrollY);
+}
 function renderCompanyDetail(ticker){
- const old=$("#companyDetail");if(old)old.remove();
- const host=document.createElement("div");host.id="companyDetail";host.className="panel";host.innerHTML='<p>企業情報を読み込み中…</p>';content.prepend(host);
+ if(!companyPageState){
+  const fragment=document.createDocumentFragment();
+  while(content.firstChild)fragment.appendChild(content.firstChild);
+  companyPageState={fragment,title:$("#title").textContent,scrollX:window.scrollX,scrollY:window.scrollY};
+  history.pushState({wstCompanyDetail:true},"","#company-"+encodeURIComponent(ticker));
+ }
+ const host=document.createElement("div");host.id="companyDetail";host.className="company-detail-page";
+ content.replaceChildren(host);
+ $("#title").textContent="企業詳細";
+ host.innerHTML='<div class="company-detail-toolbar"><button class="btn alt" id="closeCompany">← 前の画面に戻る</button><small>COMPANY DETAIL</small></div><p>企業情報を読み込み中…</p>';
  api("/api/companies/"+encodeURIComponent(ticker)).then(d=>{
   const c=d.company,f=d.fundamentals,q=d.quote,num=(v)=>compactNum(v),cur=c.currency==="JPY"?"円":"ドル";
   const facts=companyProfileFacts(c),marketCap=q?Number(q.price)*facts.shares:null;
@@ -143,7 +159,7 @@ function renderCompanyDetail(ticker){
   host.innerHTML='<div class="row" style="justify-content:space-between;align-items:center"><div><div class="company-profile-heading">'+companyLogo(c.ticker,c.name,"company-logo-large")+'<div><small>COMPANY PROFILE / '+escapeHtml(c.ticker)+'</small><h2>'+escapeHtml(c.name)+'</h2></div></div><p>'+escapeHtml(c.exchange)+' · '+escapeHtml(c.sector||"業種未設定")+'</p></div><button class="btn alt" id="closeCompany">閉じる</button></div><div class="stats">'+stat("現在株価",q?formatStockPrice(q.price,c.currency):"—","仮想株価")+stat("売上高",num(f.revenue)+" "+cur,"年間想定")+stat("純利益",num(f.net_income)+" "+cur,"年間想定")+stat("従業員数",num(f.employees)+" 人","企業規模")+stat("時価総額",marketCap===null?"—":(c.currency==="JPY"?"¥":"$")+compactNum(marketCap),"株価 × 発行済み株式数")+stat("発行済み株式数",facts.shares.toLocaleString("ja-JP")+" 株","ゲーム内設定")+'</div>'+profileHtml+'<section class="panel company-chart-panel"><div class="chart-heading"><div><small>PRICE HISTORY</small><h3>株価推移</h3><p id="chartSummary">株価履歴を読み込み中…</p></div><b id="chartCurrent">'+(q?formatStockPrice(q.price,c.currency):"—")+'</b></div><div class="chart-periods"><button class="active" data-chart-period="1D">1日</button><button data-chart-period="1W">1週</button><button data-chart-period="1M">1か月</button><button data-chart-period="3M">3か月</button><button data-chart-period="1Y">1年</button><button data-chart-period="ALL">全期間</button></div><div class="chart-type-switch"><button class="active" data-chart-type="line">折れ線</button><button data-chart-type="candle">ローソク足</button></div><div id="companyPriceChart" class="company-price-chart"><p>読み込み中…</p></div><div id="chartCandleInfo" class="chart-candle-info" aria-live="polite">ローソク足をタップすると、その時点の始値・高値・安値・終値を確認できます。</div><small class="muted">ゲーム内で記録された株価履歴です。データがない期間は表示されません。</small></section><div class="panel trade-panel"><h3>株を売買する</h3><p>手数料0.1%。米国株は更新されたUSD/JPY基準レートで円換算します。</p><div class="field"><label>注文方式</label><select id="tradeOrderType"><option value="MARKET">成行注文（すぐに売買）</option><option value="LIMIT">指値注文（価格を指定）</option><option value="STOP">逆指値注文（価格到達で成行）</option></select></div><div class="field" id="limitPriceField" style="display:none"><label id="tradeTriggerLabel">指値価格（1株あたり・'+cur+')</label><input id="tradeLimitPrice" type="number" min="0.01" step="0.01" placeholder="希望する価格"></div><div class="field"><label>注文株数</label><input id="tradeQuantity" type="number" min="1" step="1" value="1"><div class="trade-quick-quantities"><button type="button" data-trade-qty="1">1株</button><button type="button" data-trade-qty="10">10株</button><button type="button" data-trade-qty="20">20株</button><button type="button" data-trade-qty="50">50株</button><button type="button" data-trade-qty="100">100株</button><button type="button" data-trade-max="buy">買えるだけ</button><button type="button" data-trade-max="sell">売れるだけ</button></div><small id="tradeAvailableHint" class="muted">保有株数・購入可能株数を確認中…</small></div><div class="row"><button class="btn" id="buyStock">買う</button><button class="btn alt" id="sellStock">売る</button></div><small id="tradeHint" class="muted">指値注文は指定価格に到達すると約定します。逆指値は買いなら指定価格以上、売りなら指定価格以下で成行注文が発動します。</small><div id="companyLimitOrders" class="limit-orders"><h4>この銘柄の注文</h4><p class="muted">読み込み中…</p></div></div><div class="panel credit-trade-panel"><h3>信用買い（最大2倍）</h3><p>購入額の50%を保証金として使う仮想取引です。年率3.0%の金利がかかり、返済期限は30日後です。維持率25%以下または期限到来で自動決済されます。</p><div class="field"><label>信用買い株数</label><input id="creditQuantity" type="number" min="1" step="1" value="1"></div><button class="btn" id="creditBuy">信用買いする</button><small class="muted">保証金と新規手数料0.1%を現金残高から差し引きます。</small></div><div class="twocol"><div><h3>企業財務</h3><p>負債：'+num(f.debt)+' '+cur+'</p><p>成長率：'+num(f.growth_rate)+'%</p><p>配当利回り：'+num(f.dividend_yield)+'%</p><p>決算年度：'+escapeHtml(String(f.fiscal_year||2026))+'</p></div><div><h3>四半期決算</h3><div class="table-wrap"><table class="table"><thead><tr><th>期</th><th>売上</th><th>営業利益</th><th>純利益</th><th>株価反応</th></tr></thead><tbody>'+d.reports.map(r=>'<tr><td>'+r.fiscal_year+' Q'+r.fiscal_quarter+'</td><td>'+num(r.revenue)+'</td><td>'+num(r.operating_income)+'</td><td>'+num(r.net_income)+'</td><td>'+(r.market_impact_pct===null||r.market_impact_pct===undefined?"—":(Number(r.market_impact_pct)>0?"+":"")+Number(r.market_impact_pct).toFixed(2)+"%")+'</td></tr>').join("")+'</tbody></table></div></div></div><p class="muted">※この企業・決算・株価はゲーム内で生成した架空データです。実在企業の情報ではありません。</p>';
   const fxLabel=host.querySelector(".trade-panel > p");
   if(fxLabel&&c.currency==="USD")fxLabel.textContent="手数料0.1%。現在の為替基準レート：1 USD = ¥"+Number(d.usdJpy||0).toFixed(2)+"（更新日："+(d.usdJpyDate||"確認中")+"）。";
-  $("#closeCompany").onclick=()=>host.remove();
+  $("#closeCompany").onclick=()=>history.back();
 
   $("#creditBuy").onclick=async()=>{
    const qty=Number($("#creditQuantity").value),b=$("#creditBuy");
@@ -529,9 +545,10 @@ async function renderCalendar(){
 }
 
 document.addEventListener("click",e=>{const company=e.target.closest("[data-company-ticker]");if(company&&company.dataset.companyTicker){renderCompanyDetail(company.dataset.companyTicker);return}});
+window.addEventListener("popstate",()=>{if(companyPageState)restoreCompanyPage()});
 document.addEventListener("click",e=>{const b=e.target.closest("[data-player-detail]");if(!b)return;renderPlayerDetail(b.dataset.playerDetail)});
 const routes={calendar:renderCalendar,home:renderHome,market:renderMarket,metals:renderMetals,crypto:renderCrypto,portfolio:renderPortfolio,bank:renderBank,credit:renderCredit,news:renderNews,glossary:renderGlossary,dividends:renderDividends,ranking:renderRanking,profile:renderProfile,tutorial:renderTutorial};
-document.addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(!b)return;const page=b.dataset.page,render=routes[page];if(typeof render!=="function")return;document.querySelectorAll("[data-page]").forEach(x=>x.classList.toggle("active",x===b));try{const result=render();if(result&&typeof result.catch==="function")result.catch(err=>{console.error("Page render failed:",page,err);toast("画面エラー: "+(err.message||"原因不明"))})}catch(err){console.error("Page render failed:",page,err);toast("画面エラー: "+(err.message||"原因不明"))}});
+document.addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(!b)return;const page=b.dataset.page,render=routes[page];if(typeof render!=="function")return;if(companyPageState)restoreCompanyPage();document.querySelectorAll("[data-page]").forEach(x=>x.classList.toggle("active",x===b));try{const result=render();if(result&&typeof result.catch==="function")result.catch(err=>{console.error("Page render failed:",page,err);toast("画面エラー: "+(err.message||"原因不明"))})}catch(err){console.error("Page render failed:",page,err);toast("画面エラー: "+(err.message||"原因不明"))}});
 function renderTitleScreen(){
  $("#title").textContent="World Stock Trader";
  $("#user").textContent="GLOBAL MARKET";
