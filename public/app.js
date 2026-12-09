@@ -267,11 +267,18 @@ async function renderDividends(){
 let newsMarket="ALL",newsQuery="",newsDate="";
 async function renderNews(){
  $("#title").textContent="ニュース";
- content.innerHTML='<div class="market-wrap"><div class="market-heading"><div><small>SIMULATED MARKET NEWS</small><h2>マーケットニュース</h2><p>架空企業・仮想市場のニュース。ニュースは株価にも反映されます。</p></div></div><div class="market-tabs"><button data-news-market="ALL">すべて</button><button data-news-market="JP">🇯🇵 日本市場</button><button data-news-market="US">🇺🇸 米国市場</button></div><div class="news-filter-row"><input id="newsSearch" class="news-search" type="search" placeholder="ニュース・企業名・ティッカーで検索"><label class="news-date-filter">日付 <input id="newsDate" type="date" value="'+newsDate+'"></label><button class="btn alt" id="clearNewsDate" type="button">日付解除</button></div><div id="newsFlash"></div><div id="newsList" class="market-wrap"><div class="panel">ニュースを読み込み中…</div></div><p class="market-footnote">ニュースは約5分ごとに自動発生します。決算発表ニュースも表示されます。</p></div>';
+ content.innerHTML='<div class="market-wrap"><div class="market-heading"><div><small>SIMULATED MARKET NEWS</small><h2>マーケットニュース</h2><p>架空企業・仮想市場のニュース。ニュースは株価にも反映されます。</p></div></div><div id="randomEventPanel" class="panel random-event-panel"><b>ランダムイベント</b><p>イベント状況を読み込み中…</p></div><div class="market-tabs"><button data-news-market="ALL">すべて</button><button data-news-market="JP">🇯🇵 日本市場</button><button data-news-market="US">🇺🇸 米国市場</button></div><div class="news-filter-row"><input id="newsSearch" class="news-search" type="search" placeholder="ニュース・企業名・ティッカーで検索"><label class="news-date-filter">日付 <input id="newsDate" type="date" value="'+newsDate+'"></label><button class="btn alt" id="clearNewsDate" type="button">日付解除</button></div><div id="newsFlash"></div><div id="newsList" class="market-wrap"><div class="panel">ニュースを読み込み中…</div></div><p class="market-footnote">ニュースは約5分ごとに自動発生します。決算発表ニュースも表示されます。</p></div>';
  document.querySelectorAll("[data-news-market]").forEach(b=>{b.classList.toggle("active",b.dataset.newsMarket===newsMarket);b.onclick=()=>{newsMarket=b.dataset.newsMarket;renderNews()}});
  const search=$("#newsSearch");search.value=newsQuery;search.oninput=()=>{newsQuery=search.value;clearTimeout(window.newsSearchTimer);window.newsSearchTimer=setTimeout(()=>loadNews(),250)};
  const date=$("#newsDate");date.onchange=()=>{newsDate=date.value;loadNews()};$("#clearNewsDate").onclick=()=>{newsDate="";date.value="";loadNews()};
- await loadNews();
+ await Promise.all([loadNews(),loadRandomEvents()]);
+}
+async function loadRandomEvents(){
+ const panel=$("#randomEventPanel");if(!panel)return;
+ try{
+  const d=await api("/api/random-events"),active=d.active||[],history=(d.history||[]).filter(x=>!active.some(a=>a.id===x.id)).slice(0,5);
+  panel.innerHTML='<div class="random-event-heading"><div><small>WORLD EVENT SYSTEM</small><b>ランダムイベント</b></div><span>平均発生間隔：約2週間</span></div>'+(active.length?active.map(e=>{const end=new Date(e.ends_at),remain=Math.max(0,end-Date.now()),hours=Math.floor(remain/3600000),mins=Math.floor((remain%3600000)/60000);return '<article class="random-event-active"><span class="random-event-live">開催中</span><h3>'+escapeHtml(e.title)+'</h3><p>'+escapeHtml(e.body)+'</p><small>終了予定：'+end.toLocaleString("ja-JP")+'（残り約'+(hours?hours+"時間":"")+mins+'分）</small></article>'}).join(""):'<p class="muted">現在開催中のイベントはありません。次のイベントは予告なく発生します。</p>')+(history.length?'<details class="random-event-history"><summary>過去のイベント（直近5件）</summary>'+history.map(e=>'<div><b>'+escapeHtml(e.title)+'</b><small>'+new Date(e.created_at).toLocaleString("ja-JP")+'</small></div>').join("")+'</details>':"");
+ }catch(e){panel.innerHTML='<b>ランダムイベント</b><p>イベント情報を取得できませんでした。</p>'}
 }
 async function loadNews(){
  const list=$("#newsList");if(!list)return;list.innerHTML='<div class="panel">ニュースを検索中…</div>';
