@@ -638,6 +638,29 @@ app.get("/api/dividends",db,auth,async(req,res,next)=>{try{
  ]);
  res.json({summary:summary.rows[0],history:history.rows,upcoming:upcoming.rows,usdJpy:USDJPY_RATE,usdJpyDate:USDJPY_RATE_DATE});
  }catch(e){next(e)}});
+
+let economicCalendarReady=Promise.resolve();
+async function ensureEconomicCalendar(){
+ if(!pool)return;
+ await pool.query("CREATE TABLE IF NOT EXISTS economic_calendar_events(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),event_key varchar(60) NOT NULL UNIQUE,event_date timestamptz NOT NULL,country varchar(40) NOT NULL,market varchar(8) NOT NULL,event_name varchar(100) NOT NULL,importance varchar(8) NOT NULL CHECK(importance IN ('高','中','低')),description text NOT NULL,status varchar(16) NOT NULL DEFAULT 'SCHEDULED' CHECK(status IN ('SCHEDULED','PUBLISHED')),actual_result text,market_impact_pct numeric(8,3),published_at timestamptz)");
+ await pool.query("CREATE INDEX IF NOT EXISTS economic_calendar_date_idx ON economic_calendar_events(event_date,status)");
+ const items=[{key:"policy",country:"日本",market:"JP",name:"金融政策・政策金利発表",importance:"高",desc:"中央銀行の金融政策に関するシミュレーション発表です。"},{key:"cpi",country:"米国",market:"US",name:"消費者物価指数（CPI）",importance:"高",desc:"物価の変化を示す経済指標のシミュレーション発表です。"},{key:"jobs",country:"米国",market:"US",name:"雇用統計",importance:"高",desc:"雇用情勢を示す経済指標のシミュレーション発表です。"},{key:"trade",country:"日本",market:"JP",name:"貿易統計",importance:"中",desc:"輸出入の動向を示す経済指標のシミュレーション発表です。"},{key:"retail",country:"米国",market:"US",name:"小売売上高",importance:"中",desc:"個人消費の動向を示す経済指標のシミュレーション発表です。"}];
+ const now=new Date();
+ for(let day=1;day<=35;day++){const date=new Date(now);date.setUTCDate(date.getUTCDate()+day);date.setUTCHours(13,0,0,0);const wd=date.getUTCDay();if(wd===0||wd===6)continue;for(let i=0;i<items.length;i++){const n=items[i];if((day+i*2)%7===0||(n.key==="policy"&&wd===3)){await pool.query("INSERT INTO economic_calendar_events(event_key,event_date,country,market,event_name,importance,description) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(event_key) DO NOTHING",[n.key+"-"+date.toISOString().slice(0,10),date,n.country,n.market,n.name,n.importance,n.desc]);}}}
+}
+async function processEconomicCalendar(){
+ if(!pool)return;const client=await pool.connect();
+ try{await client.query("BEGIN");const due=await client.query("SELECT * FROM economic_calendar_events WHERE status='SCHEDULED' AND event_date<=now() ORDER BY event_date LIMIT 10 FOR UPDATE SKIP LOCKED");
+ for(const ev of due.rows){const sign=Math.random()<0.5?-1:1;const pct=Number((sign*(ev.importance==="高"?0.25+Math.random()*0.45:0.08+Math.random()*0.22)).toFixed(3));
+ await client.query("WITH latest AS (SELECT DISTINCT ON(q.company_id) q.company_id,q.price FROM market_quotes q JOIN companies c ON c.id=q.company_id WHERE c.market=$1 AND c.is_fictional=true AND c.is_listed=true ORDER BY q.company_id,q.quoted_at DESC) INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) SELECT l.company_id,now(),GREATEST(CASE WHEN c.currency='JPY' THEN 1 ELSE 0.1 END,ROUND((l.price*(1+$2::numeric/100))::numeric,2)),l.price,(1500+floor(random()*18000))::bigint,'ECONOMIC_EVENT' FROM latest l JOIN companies c ON c.id=l.company_id",[ev.market,pct]);
+ const result=sign>0?"市場予想を上回る内容":"市場予想を下回る内容";const body=ev.description+"\n\n発表結果は「"+result+"」となりました。ゲーム内シミュレーションでは"+ev.market+"市場の対象銘柄に平均"+(pct>0?"+":"")+pct.toFixed(3)+"%の価格反応が反映されました。\n\nこれはゲーム内の架空イベントであり、現実の経済指標や市場予測ではありません。";
+ await client.query("INSERT INTO global_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES('economic_calendar',$1,$2,$3::jsonb,now(),now()+interval '7 days')",[ev.country+"："+ev.event_name+" 発表",body,JSON.stringify({market:ev.market,category:ev.event_name,price_impact_pct:pct,importance:ev.importance})]);
+ await client.query("UPDATE economic_calendar_events SET status='PUBLISHED',actual_result=$1,market_impact_pct=$2,published_at=now() WHERE id=$3",[result,pct,ev.id]);}
+ await client.query("COMMIT");if(due.rowCount)console.log("Economic calendar events published:",due.rowCount);
+ }catch(e){await client.query("ROLLBACK");console.error("Economic calendar processing failed:",e.message)}finally{client.release()}
+}
+
+app.get("/api/economic-calendar",db,async(req,res,next)=>{try{await economicCalendarReady;const q=await pool.query("SELECT id,event_date,country,market,event_name,importance,description,status,actual_result,market_impact_pct,published_at FROM economic_calendar_events WHERE event_date>=now()-interval '14 days' ORDER BY event_date ASC LIMIT 120");res.json({events:q.rows,timezone:"Asia/Tokyo"});}catch(e){next(e)}});
 app.get("/api/news",db,async(req,res,next)=>{try{
  const market=["JP","US"].includes(req.query.market)?req.query.market:null,search=String(req.query.q||"").trim().slice(0,100),date=String(req.query.date||""),values=[],where=[];
  if(market){values.push(market);where.push("(c.market=$"+values.length+" OR e.impact->>'market'=$"+values.length+")")}
