@@ -157,9 +157,9 @@ async function ensureMetalSchema(){
  await pool.query("CREATE INDEX IF NOT EXISTS metal_trades_player_time_idx ON metal_trades(player_id,executed_at DESC)");
 }
 const CRYPTOS=[
- {symbol:"LEMON",name:"レモンコイン",initialPrice:120,volatility:"低変動",step:0.0015,maxStep:0.0045},
- {symbol:"SAKURA",name:"サクラコイン",initialPrice:850,volatility:"中変動",step:0.007,maxStep:0.02},
- {symbol:"GALAXY",name:"ギャラクシーコイン",initialPrice:12500,volatility:"高変動",step:0.022,maxStep:0.065}
+ {symbol:"LEMON",name:"レモンコイン",initialPrice:120,issuedSupply:1000000000,volatility:"低変動",step:0.0015,maxStep:0.0045},
+ {symbol:"SAKURA",name:"サクラコイン",initialPrice:850,issuedSupply:100000000,volatility:"中変動",step:0.007,maxStep:0.02},
+ {symbol:"GALAXY",name:"ギャラクシーコイン",initialPrice:12500,issuedSupply:10000000,volatility:"高変動",step:0.022,maxStep:0.065}
 ];
 let cryptoSchemaReady=Promise.resolve();
 async function ensureCryptoSchema(){
@@ -688,7 +688,7 @@ app.get("/api/crypto",db,auth,async(req,res,next)=>{try{
   pool.query("SELECT * FROM crypto_trades WHERE player_id=$1 ORDER BY executed_at DESC LIMIT 100",[req.player.id]),
   pool.query("SELECT cash_jpy FROM players WHERE id=$1",[req.player.id])
  ]);
- res.json({quotes:quotes.rows,holdings:holdings.rows,trades:trades.rows,cashJpy:Number(cash.rows[0]?.cash_jpy||0),feeRate:TRADE_FEE_RATE,updatedAt:new Date().toISOString()});
+ res.json({quotes:quotes.rows.map(q=>({...q,issued_supply:CRYPTOS.find(c=>c.symbol===q.symbol)?.issuedSupply||0})),holdings:holdings.rows,trades:trades.rows,cashJpy:Number(cash.rows[0]?.cash_jpy||0),feeRate:TRADE_FEE_RATE,updatedAt:new Date().toISOString()});
  }catch(e){next(e)}});
 app.post("/api/crypto/trade",db,auth,async(req,res,next)=>{const client=await pool.connect();try{
  await cryptoSchemaReady;
