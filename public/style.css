@@ -311,3 +311,5 @@
 .bank-repay-controls{display:flex;flex-wrap:wrap;gap:6px;min-width:190px}
 .bank-repay-controls input{width:130px;min-width:0;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text)}
 .bank-repay-controls .btn{white-space:nowrap;font-size:11px;padding:8px 10px}
+
+.company-detail-page{display:grid;gap:16px;min-width:0}.company-detail-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px}.company-detail-toolbar>small{color:var(--muted);letter-spacing:2px;font-size:10px}.company-detail-page>.panel{margin:0}.company-detail-page .company-chart-panel,.company-detail-page .trade-panel,.company-detail-page .credit-trade-panel,.company-detail-page .company-info-panel{margin:0}@media(max-width:520px){.company-detail-toolbar{align-items:flex-start;flex-direction:column}.company-detail-page .stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
