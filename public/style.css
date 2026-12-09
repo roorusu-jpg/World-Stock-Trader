@@ -242,3 +242,17 @@
 .market-index-card span{font-size:13px;font-weight:700}
 .market-index-card em{font-size:10px;color:var(--muted);font-style:normal}
 @media(max-width:520px){.market-indices-panel{padding:14px}.market-indices-grid{gap:8px}.market-index-card{padding:12px}}
+
+/* Simulated crypto asset market */
+.crypto-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.crypto-card{min-width:0;padding:17px}
+.crypto-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.crypto-card-top small{font-size:10px;letter-spacing:.14em;color:var(--accent)}
+.crypto-card-top h3{font-size:17px;margin:6px 0 8px}
+.crypto-price{font-size:clamp(17px,2vw,24px);white-space:nowrap;font-variant-numeric:tabular-nums}
+.crypto-volatility{display:inline-flex;border:1px solid var(--line);border-radius:20px;padding:4px 8px;font-size:10px}
+.crypto-volatility.low{color:#54c995}.crypto-volatility.medium{color:#e6bd68}.crypto-volatility.high{color:#ed7c82}
+.crypto-sparkline{display:block;width:100%;height:76px;margin:10px 0;background:var(--bg);border-radius:8px}
+.crypto-order-estimate{font-size:11px;color:var(--muted);margin:-2px 0 10px}
+@media(max-width:850px){.crypto-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.crypto-grid{grid-template-columns:1fr}.crypto-card{padding:15px}.crypto-price{font-size:20px}}
