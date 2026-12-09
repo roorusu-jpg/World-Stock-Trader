@@ -156,6 +156,49 @@ async function ensureMetalSchema(){
  await pool.query("CREATE TABLE IF NOT EXISTS metal_trades(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,symbol varchar(3) NOT NULL,side varchar(4) NOT NULL CHECK(side IN ('BUY','SELL')),quantity numeric(20,6) NOT NULL,price_jpy_g numeric(20,6) NOT NULL,fee_jpy bigint NOT NULL,total_jpy bigint NOT NULL,realized_profit_jpy bigint NOT NULL DEFAULT 0,executed_at timestamptz NOT NULL DEFAULT now())");
  await pool.query("CREATE INDEX IF NOT EXISTS metal_trades_player_time_idx ON metal_trades(player_id,executed_at DESC)");
 }
+const CRYPTOS=[
+ {symbol:"LEMON",name:"レモンコイン",initialPrice:120,volatility:"低変動",step:0.0015,maxStep:0.0045},
+ {symbol:"SAKURA",name:"サクラコイン",initialPrice:850,volatility:"中変動",step:0.007,maxStep:0.02},
+ {symbol:"GALAXY",name:"ギャラクシーコイン",initialPrice:12500,volatility:"高変動",step:0.022,maxStep:0.065}
+];
+let cryptoSchemaReady=Promise.resolve();
+async function ensureCryptoSchema(){
+ if(!pool)return;
+ await pool.query("CREATE TABLE IF NOT EXISTS crypto_quotes(symbol varchar(12) PRIMARY KEY,name varchar(40) NOT NULL,price_jpy numeric(20,6) NOT NULL,daily_open_jpy numeric(20,6) NOT NULL,daily_open_at timestamptz NOT NULL DEFAULT now(),quoted_at timestamptz NOT NULL DEFAULT now(),volatility varchar(12) NOT NULL)");
+ await pool.query("CREATE TABLE IF NOT EXISTS crypto_price_history(id bigserial PRIMARY KEY,symbol varchar(12) NOT NULL,price_jpy numeric(20,6) NOT NULL,quoted_at timestamptz NOT NULL DEFAULT now())");
+ await pool.query("CREATE INDEX IF NOT EXISTS crypto_price_history_symbol_time_idx ON crypto_price_history(symbol,quoted_at DESC)");
+ await pool.query("CREATE TABLE IF NOT EXISTS crypto_holdings(player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,symbol varchar(12) NOT NULL,quantity numeric(24,8) NOT NULL DEFAULT 0 CHECK(quantity>=0),average_cost_jpy numeric(20,6) NOT NULL DEFAULT 0,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(player_id,symbol))");
+ await pool.query("CREATE TABLE IF NOT EXISTS crypto_trades(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,symbol varchar(12) NOT NULL,side varchar(4) NOT NULL CHECK(side IN ('BUY','SELL')),quantity numeric(24,8) NOT NULL,price_jpy numeric(20,6) NOT NULL,fee_jpy bigint NOT NULL,total_jpy bigint NOT NULL,realized_profit_jpy bigint NOT NULL DEFAULT 0,executed_at timestamptz NOT NULL DEFAULT now())");
+ await pool.query("CREATE INDEX IF NOT EXISTS crypto_trades_player_time_idx ON crypto_trades(player_id,executed_at DESC)");
+ for(const c of CRYPTOS){
+  await pool.query("INSERT INTO crypto_quotes(symbol,name,price_jpy,daily_open_jpy,volatility) VALUES($1,$2,$3,$3,$4) ON CONFLICT(symbol) DO NOTHING",[c.symbol,c.name,c.initialPrice,c.volatility]);
+  const q=await pool.query("SELECT price_jpy FROM crypto_quotes WHERE symbol=$1",[c.symbol]);
+  const count=await pool.query("SELECT COUNT(*)::int n FROM crypto_price_history WHERE symbol=$1",[c.symbol]);
+  if(!Number(count.rows[0].n))await pool.query("INSERT INTO crypto_price_history(symbol,price_jpy) VALUES($1,$2)",[c.symbol,q.rows[0].price_jpy]);
+ }
+}
+async function updateCryptoQuotes(){
+ if(!pool)return;
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201931) AS locked");
+  if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
+  for(const c of CRYPTOS){
+   const q=await client.query("SELECT price_jpy,daily_open_jpy,daily_open_at FROM crypto_quotes WHERE symbol=$1 FOR UPDATE",[c.symbol]);
+   if(!q.rowCount)continue;
+   const oldPrice=Number(q.rows[0].price_jpy),reset=Date.now()-new Date(q.rows[0].daily_open_at).getTime()>=86400000;
+   const move=Math.max(-c.maxStep,Math.min(c.maxStep,(Math.random()*2-1)*c.step));
+   const next=Math.max(0.01,Number((oldPrice*(1+move)).toFixed(4)));
+   await client.query("UPDATE crypto_quotes SET price_jpy=$1,daily_open_jpy=$2,daily_open_at=CASE WHEN $3 THEN now() ELSE daily_open_at END,quoted_at=now() WHERE symbol=$4",[next,reset?oldPrice:q.rows[0].daily_open_jpy,reset,c.symbol]);
+   await client.query("INSERT INTO crypto_price_history(symbol,price_jpy) VALUES($1,$2)",[c.symbol,next]);
+  }
+  await client.query("DELETE FROM crypto_price_history WHERE quoted_at<now()-interval '30 days'");
+  await client.query("COMMIT");
+ }catch(e){await client.query("ROLLBACK");console.error("Crypto quote update failed:",e.message)}
+ finally{client.release()}
+}
+
 async function refreshMetalQuotes(){
  if(!pool)return;
  try{
