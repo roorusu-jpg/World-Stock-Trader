@@ -223,19 +223,19 @@ function renderCompanyDetail(ticker){
     }
    }catch(e){toast(e.message)}finally{b.disabled=false}
   }
-  let tradeHoldings=[];
-  api("/api/me").then(me=>{
+  let tradeHoldings=[],tradeCash=Number(player?.cash_jpy||0);
+  api("/api/portfolio").then(me=>{
    tradeHoldings=me.holdings||[];
-   if(me.player){cache(me.player)}
+   tradeCash=Number(me.cashJpy||0);
    const hint=$("#tradeAvailableHint");
-   if(hint)hint.textContent="現金残高："+money(me.player?.cash_jpy||0)+" ／ 保有株："+Number(tradeHoldings.find(x=>x.ticker===c.ticker)?.quantity||0).toLocaleString("ja-JP")+"株";
+   if(hint)hint.textContent="現金残高："+money(tradeCash)+" ／ 保有株："+Number(tradeHoldings.find(x=>x.ticker===c.ticker)?.quantity||0).toLocaleString("ja-JP")+"株";
   }).catch(()=>{});
   host.querySelectorAll("[data-trade-qty]").forEach(btn=>btn.onclick=()=>{$("#tradeQuantity").value=btn.dataset.tradeQty});
   host.querySelectorAll("[data-trade-max]").forEach(btn=>btn.onclick=async()=>{
    const side=btn.dataset.tradeMax;
-   try{const me=await api("/api/me");tradeHoldings=me.holdings||[];if(me.player)cache(me.player)}catch(e){return toast("保有状況を取得できませんでした")};
+   try{const me=await api("/api/portfolio");tradeHoldings=me.holdings||[];tradeCash=Number(me.cashJpy||0)}catch(e){return toast("保有状況を取得できませんでした")};
    if(side==="buy"){
-    const fx=c.currency==="USD"?Number(d.usdJpy||150):1,unit=Number(q?.price||0)*fx*(1+0.001),cash=Number(player?.cash_jpy||0),qty=unit>0?Math.floor(cash/unit):0;
+    const fx=c.currency==="USD"?Number(d.usdJpy||150):1,unit=Number(q?.price||0)*fx*(1+0.001),cash=tradeCash,qty=unit>0?Math.floor(cash/unit):0;
     if(qty<1)return toast("現在の現金残高では1株も購入できません");
     $("#tradeQuantity").value=qty;
     toast("購入可能な目安："+qty.toLocaleString("ja-JP")+"株");
