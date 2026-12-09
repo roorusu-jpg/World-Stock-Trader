@@ -960,6 +960,7 @@ app.use((e,req,res,next)=>{console.error(e);res.status(500).json({error:"INTERNA
 
 async function updateSimulatedMarket(){
  if(!pool)return;
+ await randomEventSchemaReady;
  const client=await pool.connect();
  try{
   await client.query("BEGIN");
