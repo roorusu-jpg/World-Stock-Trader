@@ -493,13 +493,37 @@ app.post("/api/trade",db,auth,async(req,res,next)=>{
 app.get("/api/assets/history",db,auth,async(req,res,next)=>{try{
  const period=String(req.query.period||"1M"),ranges={"1D":"1 day","1W":"7 days","1M":"30 days","3M":"90 days","1Y":"365 days","ALL":"10 years"};
  if(!ranges[period])return res.status(400).json({error:"INVALID_PERIOD"});
+ await metalSchemaReady;await bankSchemaReady;
  await pool.query(`INSERT INTO player_asset_snapshots(player_id,captured_at,cash_jpy,stock_value_jpy,total_assets_jpy)
-  SELECT p.id,date_trunc('minute',now()),p.cash_jpy,
-   (COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)),0)+COALESCE((SELECT SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END*$3))) FROM credit_positions cp JOIN companies cc ON cc.id=cp.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=cc.id ORDER BY quoted_at DESC LIMIT 1) cq ON true WHERE cp.player_id=p.id AND cp.status='OPEN'),0))::bigint,
-   (p.cash_jpy+COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)),0)+COALESCE((SELECT SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END*$3))) FROM credit_positions cp JOIN companies cc ON cc.id=cp.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=cc.id ORDER BY quoted_at DESC LIMIT 1) cq ON true WHERE cp.player_id=p.id AND cp.status='OPEN'),0))::bigint
-  FROM players p LEFT JOIN holdings h ON h.player_id=p.id AND h.quantity>0 LEFT JOIN companies c ON c.id=h.company_id
-  LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true
-  WHERE p.id=$1 GROUP BY p.id ON CONFLICT(player_id,captured_at) DO UPDATE SET cash_jpy=EXCLUDED.cash_jpy,stock_value_jpy=EXCLUDED.stock_value_jpy,total_assets_jpy=EXCLUDED.total_assets_jpy`,[req.player.id,USDJPY_RATE,TRADE_FEE_RATE]);
+  SELECT p.id,date_trunc('minute',now()),p.cash_jpy,stock.stock_value_jpy,
+   (p.cash_jpy+stock.stock_value_jpy+credit.credit_equity_jpy+metal.metal_value_jpy-debt.bank_debt_jpy)::bigint
+  FROM players p
+  CROSS JOIN LATERAL(
+   SELECT COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)),0)::bigint AS stock_value_jpy
+   FROM holdings h JOIN companies c ON c.id=h.company_id
+   LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true
+   WHERE h.player_id=p.id AND h.quantity>0
+  ) stock
+  CROSS JOIN LATERAL(
+   SELECT COALESCE(SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(cq.price,cp.entry_price)*CASE WHEN cc.currency='USD' THEN $2::numeric ELSE 1 END*$3))),0)::bigint AS credit_equity_jpy
+   FROM credit_positions cp JOIN companies cc ON cc.id=cp.company_id
+   LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=cc.id ORDER BY quoted_at DESC LIMIT 1) cq ON true
+   WHERE cp.player_id=p.id AND cp.status='OPEN'
+  ) credit
+  CROSS JOIN LATERAL(
+   SELECT COALESCE(SUM(h.quantity*(q.ask_jpy_g+q.bid_jpy_g)/2),0)::bigint AS metal_value_jpy
+   FROM metal_holdings h JOIN metal_quotes q ON q.symbol=h.symbol
+   WHERE h.player_id=p.id AND h.quantity>0
+  ) metal
+  CROSS JOIN LATERAL(
+   SELECT COALESCE(SUM(bl.principal_jpy+CASE WHEN now()>bl.due_at
+    THEN ROUND(bl.principal_jpy*bl.annual_interest_rate*bl.term_days/365+bl.principal_jpy*bl.annual_interest_rate*2*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.due_at))/86400)/365)
+    ELSE ROUND(bl.principal_jpy*bl.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.borrowed_at)))/31536000) END),0)::bigint AS bank_debt_jpy
+   FROM bank_loans bl WHERE bl.player_id=p.id AND bl.status IN ('ACTIVE','OVERDUE')
+  ) debt
+  WHERE p.id=$1
+  ON CONFLICT(player_id,captured_at) DO UPDATE SET cash_jpy=EXCLUDED.cash_jpy,stock_value_jpy=EXCLUDED.stock_value_jpy,total_assets_jpy=EXCLUDED.total_assets_jpy`,
+  [req.player.id,USDJPY_RATE,TRADE_FEE_RATE]);
  const q=await pool.query("SELECT captured_at,cash_jpy,stock_value_jpy,total_assets_jpy FROM player_asset_snapshots WHERE player_id=$1 AND captured_at>=now()-$2::interval ORDER BY captured_at ASC LIMIT 1000",[req.player.id,ranges[period]]);
  res.json({period,history:q.rows});
  }catch(e){next(e)}});
