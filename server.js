@@ -116,8 +116,9 @@ async function ensureRandomEventSchema(){
  await pool.query("CREATE TABLE IF NOT EXISTS random_market_events(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),event_type varchar(32) NOT NULL,title varchar(160) NOT NULL,body text NOT NULL,impact jsonb NOT NULL DEFAULT '{}'::jsonb,starts_at timestamptz NOT NULL,ends_at timestamptz NOT NULL,created_at timestamptz NOT NULL DEFAULT now())");
  await pool.query("CREATE INDEX IF NOT EXISTS random_market_events_active_idx ON random_market_events(starts_at,ends_at)");
  await pool.query("CREATE TABLE IF NOT EXISTS random_market_event_schedule(id integer PRIMARY KEY CHECK(id=1),next_at timestamptz NOT NULL,updated_at timestamptz NOT NULL DEFAULT now())");
+ await pool.query("UPDATE random_market_event_schedule SET next_at=now()+(random()*4*24*60*60*1000)::bigint*interval '1 millisecond',updated_at=now() WHERE id=1 AND next_at>now()+interval '4 days'");
 }
-function randomEventGapMs(){const sampled=-Math.log(1-Math.random())*14*24*60*60*1000;return Math.min(45*24*60*60*1000,Math.max(6*60*60*1000,sampled))}
+function randomEventGapMs(){const sampled=-Math.log(1-Math.random())*4*24*60*60*1000;return Math.min(45*24*60*60*1000,Math.max(6*60*60*1000,sampled))}
 async function processRandomMarketEvents(){
  if(!pool)return;
  const client=await pool.connect();
