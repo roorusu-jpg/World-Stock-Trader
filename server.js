@@ -646,6 +646,24 @@ app.get("/api/leaderboard",db,async(req,res,next)=>{try{
  `,[currentPlayerId,USDJPY_RATE,TRADE_FEE_RATE,metric]);
  res.json({players:q.rows,currentPlayerId,metric});
  }catch(e){next(e)}});
+app.get("/api/players/:id/summary",db,auth,async(req,res,next)=>{try{
+ await metalSchemaReady;await bankSchemaReady;
+ const playerQ=await pool.query("SELECT id,display_name,avatar_key,created_at FROM players WHERE id=$1",[req.params.id]);
+ if(!playerQ.rowCount)return res.status(404).json({error:"PLAYER_NOT_FOUND",message:"プレイヤーが見つかりません。"});
+ const id=req.params.id;
+ const [stocks,metals,debt,credit,cash]=await Promise.all([
+  pool.query("SELECT c.ticker,c.name,c.currency,h.quantity,COALESCE(q.price,0) AS price,ROUND(h.quantity*COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)::bigint AS market_value_jpy FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE h.player_id=$1 AND h.quantity>0 ORDER BY market_value_jpy DESC LIMIT 3",[id,USDJPY_RATE]),
+  pool.query("SELECT h.symbol,q.name,h.quantity,ROUND(h.quantity*(q.ask_jpy_g+q.bid_jpy_g)/2)::bigint AS market_value_jpy FROM metal_holdings h JOIN metal_quotes q ON q.symbol=h.symbol WHERE h.player_id=$1 AND h.quantity>0 ORDER BY market_value_jpy DESC",[id]),
+  pool.query("SELECT COALESCE(SUM(bl.principal_jpy+CASE WHEN now()>bl.due_at THEN ROUND(bl.principal_jpy*bl.annual_interest_rate*bl.term_days/365+bl.principal_jpy*bl.annual_interest_rate*2*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.due_at))/86400)/365) ELSE ROUND(bl.principal_jpy*bl.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.borrowed_at)))/31536000) END),0)::bigint AS debt_jpy FROM bank_loans bl WHERE bl.player_id=$1 AND bl.status IN ('ACTIVE','OVERDUE')",[id]),
+  pool.query("SELECT COALESCE(SUM(GREATEST(0,cp.collateral_jpy+ROUND(cp.quantity*COALESCE(q.price,cp.entry_price)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)-cp.borrowed_jpy-ROUND(cp.borrowed_jpy*cp.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-cp.opened_at)))/31536000)-ROUND(cp.quantity*COALESCE(q.price,cp.entry_price)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END*$3))),0)::bigint AS equity_jpy FROM credit_positions cp JOIN companies c ON c.id=cp.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE cp.player_id=$1 AND cp.status='OPEN'",[id,USDJPY_RATE,TRADE_FEE_RATE]),
+  pool.query("SELECT cash_jpy FROM players WHERE id=$1",[id])
+ ]);
+ const stockTotal=await pool.query("SELECT COALESCE(SUM(h.quantity*COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END),0)::bigint AS value_jpy FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE h.player_id=$1 AND h.quantity>0",[id,USDJPY_RATE]);
+ const metalTotal=await pool.query("SELECT COALESCE(SUM(h.quantity*(q.ask_jpy_g+q.bid_jpy_g)/2),0)::bigint AS value_jpy FROM metal_holdings h JOIN metal_quotes q ON q.symbol=h.symbol WHERE h.player_id=$1 AND h.quantity>0",[id]);
+ const cashJpy=Number(cash.rows[0]?.cash_jpy||0),stockJpy=Number(stockTotal.rows[0]?.value_jpy||0),metalJpy=Number(metalTotal.rows[0]?.value_jpy||0),creditJpy=Number(credit.rows[0]?.equity_jpy||0),debtJpy=Number(debt.rows[0]?.debt_jpy||0);
+ const titleQ=await pool.query("SELECT equipped_title FROM player_title_settings WHERE player_id=$1",[id]);
+ res.json({player:{...playerQ.rows[0],equipped_title:titleQ.rows[0]?.equipped_title||null},totalAssetsJpy:cashJpy+stockJpy+metalJpy+creditJpy-debtJpy,stocks:stocks.rows.map(x=>({...x,quantity:Number(x.quantity),market_value_jpy:Number(x.market_value_jpy)})),metals:metals.rows.map(x=>({...x,quantity:Number(x.quantity),market_value_jpy:Number(x.market_value_jpy)})),bankDebtJpy:debtJpy});
+ }catch(e){next(e)}});
 app.get("/api/achievements",db,auth,async(req,res,next)=>{try{await achievementSchemaReady;await unlockAchievements(req.player.id);
  const [u,t]=await Promise.all([pool.query("SELECT achievement_key,unlocked_at FROM player_achievement_unlocks WHERE player_id=$1",[req.player.id]),pool.query("SELECT equipped_title FROM player_title_settings WHERE player_id=$1",[req.player.id])]);
  res.json({achievements:ACHIEVEMENTS.map(a=>({...a,unlocked:u.rows.some(x=>x.achievement_key===a.key),unlockedAt:u.rows.find(x=>x.achievement_key===a.key)?.unlocked_at||null})),equippedTitle:t.rows[0]?.equipped_title||null});
