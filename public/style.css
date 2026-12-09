@@ -262,3 +262,6 @@
 
 /* Crypto issuance amount */
 .crypto-supply{display:block;margin-top:8px;color:var(--muted);font-size:.82rem;font-weight:600}
+
+/* Crypto charts use the same readable chart system as stock detail pages */
+.crypto-price-svg{min-width:600px}.crypto-chart-periods{margin:12px 0 8px}.crypto-chart-periods button{padding:6px 10px;font-size:11px}.crypto-card .company-price-chart{min-height:180px}.crypto-card .chart-candle-info{margin-top:4px}.crypto-card .crypto-chart-periods{gap:5px}
