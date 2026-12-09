@@ -110,6 +110,51 @@ const BANKS=[
  {key:"challenge",name:"チャレンジ銀行",annualRate:0.08,assetMultiple:5,maxLoanJpy:50000000,description:"高金利。そのぶん大きな資金を借りやすい。"}
 ];
 let bankSchemaReady=Promise.resolve();
+let randomEventSchemaReady=Promise.resolve();
+async function ensureRandomEventSchema(){
+ if(!pool)return;
+ await pool.query("CREATE TABLE IF NOT EXISTS random_market_events(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),event_type varchar(32) NOT NULL,title varchar(160) NOT NULL,body text NOT NULL,impact jsonb NOT NULL DEFAULT '{}'::jsonb,starts_at timestamptz NOT NULL,ends_at timestamptz NOT NULL,created_at timestamptz NOT NULL DEFAULT now())");
+ await pool.query("CREATE INDEX IF NOT EXISTS random_market_events_active_idx ON random_market_events(starts_at,ends_at)");
+ await pool.query("CREATE TABLE IF NOT EXISTS random_market_event_schedule(id integer PRIMARY KEY CHECK(id=1),next_at timestamptz NOT NULL,updated_at timestamptz NOT NULL DEFAULT now())");
+}
+function randomEventGapMs(){const sampled=-Math.log(1-Math.random())*14*24*60*60*1000;return Math.min(45*24*60*60*1000,Math.max(6*60*60*1000,sampled))}
+async function processRandomMarketEvents(){
+ if(!pool)return;
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201929) AS locked");
+  if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
+  const schedule=await client.query("SELECT next_at FROM random_market_event_schedule WHERE id=1 FOR UPDATE");
+  if(!schedule.rowCount){await client.query("INSERT INTO random_market_event_schedule(id,next_at) VALUES(1,now()+$1::bigint*interval '1 millisecond') ON CONFLICT(id) DO NOTHING",[Math.round(randomEventGapMs())]);await client.query("COMMIT");return}
+  if(new Date(schedule.rows[0].next_at).getTime()>Date.now()){await client.query("COMMIT");return}
+  const sectors=await client.query("SELECT DISTINCT COALESCE(NULLIF(sector,''),NULLIF(metadata->>'sector',''),NULLIF(metadata->>'industry',''),'その他') AS sector FROM companies WHERE is_fictional=true AND is_listed=true ORDER BY 1");
+  const kinds=["market_boom","market_slowdown","sector_boom","sector_slowdown","market_volatility"];
+  const kind=kinds[Math.floor(Math.random()*kinds.length)],market=Math.random()<0.5?"JP":"US";
+  const durationMs=(30*60*1000)+Math.random()*(72*60*60*1000);
+  let title,body,impact={market,drift_per_minute:0,volatility_multiplier:1},durationLabel;
+  const durationMinutes=Math.round(durationMs/60000);
+  durationLabel=durationMinutes<60?durationMinutes+"分":durationMinutes<1440?(durationMinutes/60).toFixed(1)+"時間":(durationMinutes/1440).toFixed(1)+"日";
+  if(kind==="market_boom"||kind==="market_slowdown"){
+   const up=kind==="market_boom";title=up?"世界市場に景気拡大の波":"世界市場に景気減速の懸念";
+   body=up?"景気回復への期待が高まり、企業活動や投資が活発になる見通しです。イベント期間中、対象市場の株価は上昇方向の影響を受けやすくなります。":"景気の先行きに慎重な見方が広がり、企業活動や投資が鈍る懸念が出ています。イベント期間中、対象市場の株価は下落方向の影響を受けやすくなります。";
+   impact={market:null,drift_per_minute:up?0.000018:-0.000018,volatility_multiplier:1.15,category:up?"景気拡大":"景気減速"};
+  }else if(kind==="sector_boom"||kind==="sector_slowdown"){
+   const up=kind==="sector_boom",sector=sectors.rows.length?sectors.rows[Math.floor(Math.random()*sectors.rows.length)].sector:"情報技術";
+   title=sector+(up?"に追い風、業界成長期待":"に逆風、業界に警戒感");
+   body=up?sector+"業界で需要拡大や新たな投資機会への期待が高まっています。対象業種の株価がイベント期間中、上昇方向の影響を受けやすくなります。":sector+"業界で需要減少やコスト増加への懸念が強まっています。対象業種の株価がイベント期間中、下落方向の影響を受けやすくなります。";
+   impact={market,sector,drift_per_minute:up?0.000045:-0.000045,volatility_multiplier:1.25,category:sector};
+  }else{
+   title=(market==="JP"?"日本市場":"米国市場")+"でボラティリティ上昇";
+   body="市場参加者の見方が分かれ、売買が活発になっています。イベント期間中、対象市場の株価は通常より大きく上下しやすくなります。方向は固定されず、上昇・下落の両方が起こります。";
+   impact={market,drift_per_minute:0,volatility_multiplier:2.4,category:"価格変動拡大"};
+  }
+  await client.query("INSERT INTO random_market_events(event_type,title,body,impact,starts_at,ends_at) VALUES($1,$2,$3,$4::jsonb,now(),now()+$5::bigint*interval '1 millisecond')",[kind,title,body,JSON.stringify(impact),Math.round(durationMs)]);
+  await client.query("UPDATE random_market_event_schedule SET next_at=now()+$1::bigint*interval '1 millisecond',updated_at=now() WHERE id=1",[Math.round(randomEventGapMs())]);
+  await client.query("COMMIT");console.log("Random market event started:",title,"duration:",durationLabel);
+ }catch(e){await client.query("ROLLBACK");console.error("Random market event processing failed:",e.message)}finally{client.release()}
+}
+
 async function ensureBankSchema(){
  if(!pool)return;
  await pool.query("CREATE TABLE IF NOT EXISTS bank_loans(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,bank_key varchar(24) NOT NULL,bank_name varchar(80) NOT NULL,principal_jpy bigint NOT NULL CHECK(principal_jpy>0),annual_interest_rate numeric(8,6) NOT NULL,term_days integer NOT NULL CHECK(term_days IN (30,90,180,365)),borrowed_at timestamptz NOT NULL DEFAULT now(),due_at timestamptz NOT NULL,status varchar(16) NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','OVERDUE','REPAID')),repaid_at timestamptz,interest_paid_jpy bigint,total_repaid_jpy bigint)");
@@ -894,6 +939,15 @@ async function processEconomicCalendar(){
 }
 
 app.get("/api/economic-calendar",db,async(req,res,next)=>{try{await economicCalendarReady;const q=await pool.query("SELECT id,event_date,country,market,event_name,importance,description,status,actual_result,market_impact_pct,published_at FROM economic_calendar_events WHERE event_date>=now()-interval '14 days' ORDER BY event_date ASC LIMIT 120");res.json({events:q.rows,timezone:"Asia/Tokyo"});}catch(e){next(e)}});
+app.get("/api/random-events",db,async(req,res,next)=>{try{
+ await randomEventSchemaReady;
+ const [active,history,schedule]=await Promise.all([
+  pool.query("SELECT id,event_type,title,body,impact,starts_at,ends_at,created_at FROM random_market_events WHERE now()>=starts_at AND now()<ends_at ORDER BY ends_at ASC"),
+  pool.query("SELECT id,event_type,title,body,impact,starts_at,ends_at,created_at FROM random_market_events ORDER BY created_at DESC LIMIT 20"),
+  pool.query("SELECT next_at FROM random_market_event_schedule WHERE id=1")
+ ]);
+ res.json({active:active.rows,history:history.rows,nextEventAt:schedule.rows[0]?.next_at||null,averageIntervalDays:14,minDurationMinutes:30,maxDurationHours:72});
+ }catch(e){next(e)}});
 app.get("/api/news",db,async(req,res,next)=>{try{
  const market=["JP","US"].includes(req.query.market)?req.query.market:null,search=String(req.query.q||"").trim().slice(0,100),date=String(req.query.date||""),values=[],where=[];
  if(market){values.push(market);where.push("(c.market=$"+values.length+" OR e.impact->>'market'=$"+values.length+")")}
@@ -919,12 +973,21 @@ async function updateSimulatedMarket(){
     SELECT c.id, GREATEST(
       CASE WHEN c.currency='JPY' THEN 1 ELSE 0.1 END,
       ROUND((l.price * (1
-       + (random()-0.5)*0.006
+       + (random()-0.5)*0.006*COALESCE(ev.volatility_multiplier,1)
+       + COALESCE(ev.drift_per_minute,0)
        + LEAST(0.0015,GREATEST(-0.0015,COALESCE((c.metadata->'fundamentals'->>'growth_rate')::numeric,0)*0.00004))
       ))::numeric,2)
     ) AS next_price,
     l.price AS old_price
     FROM companies c JOIN latest l ON l.company_id=c.id
+    LEFT JOIN LATERAL(
+      SELECT SUM((impact->>'drift_per_minute')::numeric) AS drift_per_minute,
+             GREATEST(1,MAX((impact->>'volatility_multiplier')::numeric)) AS volatility_multiplier
+      FROM random_market_events
+      WHERE now()>=starts_at AND now()<ends_at
+        AND (impact->>'market' IS NULL OR impact->>'market'=c.market)
+        AND (impact->>'sector' IS NULL OR impact->>'sector'=COALESCE(NULLIF(c.sector,''),NULLIF(c.metadata->>'sector',''),NULLIF(c.metadata->>'industry',''),'その他'))
+    ) ev ON true
     WHERE c.is_fictional=true AND c.is_listed=true
    )
    INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source)
@@ -1056,4 +1119,4 @@ async function generateSimulatedNews(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);bankSchemaReady=ensureBankSchema();achievementSchemaReady=ensureAchievementSchema();achievementSchemaReady.catch(e=>console.error("Achievement schema initialization failed:",e.message));bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);/* initial crypto quote update is started after schema initialization */;setInterval(()=>cryptoSchemaReady.then(()=>updateCryptoQuotes()),60000);setTimeout(()=>cryptoSchemaReady.then(()=>generateCryptoNews()),30000);setInterval(()=>cryptoSchemaReady.then(()=>generateCryptoNews()),14400000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),15000);setInterval(()=>applyEarningsImpacts(),1800000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),1800000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000);metalSchemaReady=ensureMetalSchema();cryptoSchemaReady=ensureCryptoSchema();cryptoSchemaReady.then(()=>updateCryptoQuotes()).catch(e=>console.error("Initial crypto update failed:",e.message));cryptoSchemaReady.catch(e=>console.error("Crypto schema initialization failed:",e.message));economicCalendarReady=ensureEconomicCalendar();economicCalendarReady.catch(e=>console.error("Economic calendar initialization failed:",e.message));setTimeout(()=>economicCalendarReady.then(()=>processEconomicCalendar()),20000);setInterval(()=>economicCalendarReady.then(()=>processEconomicCalendar()),60000);metalSchemaReady.then(()=>initializeUsdJpyRate()).then(()=>refreshMetalQuotes()).catch(e=>console.error("Metal price initialization failed:",e.message));setInterval(()=>metalSchemaReady.then(()=>refreshMetalQuotes()),900000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);randomEventSchemaReady=ensureRandomEventSchema();randomEventSchemaReady.catch(e=>console.error("Random event schema initialization failed:",e.message));setTimeout(()=>randomEventSchemaReady.then(()=>processRandomMarketEvents()),25000);setInterval(()=>randomEventSchemaReady.then(()=>processRandomMarketEvents()),60000);bankSchemaReady=ensureBankSchema();achievementSchemaReady=ensureAchievementSchema();achievementSchemaReady.catch(e=>console.error("Achievement schema initialization failed:",e.message));bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);/* initial crypto quote update is started after schema initialization */;setInterval(()=>cryptoSchemaReady.then(()=>updateCryptoQuotes()),60000);setTimeout(()=>cryptoSchemaReady.then(()=>generateCryptoNews()),30000);setInterval(()=>cryptoSchemaReady.then(()=>generateCryptoNews()),14400000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),15000);setInterval(()=>applyEarningsImpacts(),1800000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),1800000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000);metalSchemaReady=ensureMetalSchema();cryptoSchemaReady=ensureCryptoSchema();cryptoSchemaReady.then(()=>updateCryptoQuotes()).catch(e=>console.error("Initial crypto update failed:",e.message));cryptoSchemaReady.catch(e=>console.error("Crypto schema initialization failed:",e.message));economicCalendarReady=ensureEconomicCalendar();economicCalendarReady.catch(e=>console.error("Economic calendar initialization failed:",e.message));setTimeout(()=>economicCalendarReady.then(()=>processEconomicCalendar()),20000);setInterval(()=>economicCalendarReady.then(()=>processEconomicCalendar()),60000);metalSchemaReady.then(()=>initializeUsdJpyRate()).then(()=>refreshMetalQuotes()).catch(e=>console.error("Metal price initialization failed:",e.message));setInterval(()=>metalSchemaReady.then(()=>refreshMetalQuotes()),900000)});
