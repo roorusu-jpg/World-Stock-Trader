@@ -710,7 +710,7 @@ app.get("/api/leaderboard",db,async(req,res,next)=>{try{
  res.json({players:q.rows,currentPlayerId,metric});
  }catch(e){next(e)}});
 app.get("/api/players/:id/summary",db,auth,async(req,res,next)=>{try{
- await metalSchemaReady;await bankSchemaReady;await achievementSchemaReady;
+ await metalSchemaReady;await cryptoSchemaReady;await bankSchemaReady;await achievementSchemaReady;
  const playerQ=await pool.query("SELECT id,display_name,avatar_key,created_at FROM players WHERE id=$1",[req.params.id]);
  if(!playerQ.rowCount)return res.status(404).json({error:"PLAYER_NOT_FOUND",message:"プレイヤーが見つかりません。"});
  const id=req.params.id;
