@@ -53,7 +53,7 @@ app.post("/api/banks/:bankKey/borrow",db,auth,async(req,res,next)=>{const client
  const outstandingQ=await client.query("SELECT COALESCE(SUM(principal_jpy),0)::bigint AS amount FROM bank_loans WHERE player_id=$1 AND status IN ('ACTIVE','OVERDUE')",[req.player.id]);
  const limit=Math.min(bank.maxLoanJpy,Math.floor(Number(assetsQ.rows[0].assets_jpy)*bank.assetMultiple)),available=Math.max(0,limit-Number(outstandingQ.rows[0].amount));
  if(amount>available){await client.query("ROLLBACK");return res.status(409).json({error:"LOAN_LIMIT_EXCEEDED",message:"この銀行で借りられる残りの上限は"+available.toLocaleString("ja-JP")+"円です。"})}
- const created=await client.query("INSERT INTO bank_loans(player_id,bank_key,bank_name,principal_jpy,annual_interest_rate,term_days,due_at) VALUES($1,$2,$3,$4,$5,$6,now()+$6*interval '1 day') RETURNING *",[req.player.id,bank.key,bank.name,amount,bank.annualRate,term]);
+ const created=await client.query("INSERT INTO bank_loans(player_id,bank_key,bank_name,principal_jpy,annual_interest_rate,term_days,due_at) VALUES($1,$2,$3,$4,$5,$6,now()+$7::double precision*interval '1 day') RETURNING *",[req.player.id,bank.key,bank.name,amount,bank.annualRate,term,term]);
  await client.query("UPDATE players SET cash_jpy=cash_jpy+$1,updated_at=now() WHERE id=$2",[amount,req.player.id]);
  await client.query("COMMIT");res.status(201).json({success:true,loan:created.rows[0],cashAddedJpy:amount});
  }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
