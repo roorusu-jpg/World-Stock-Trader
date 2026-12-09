@@ -227,3 +227,18 @@
 .player-detail-debt>div{display:grid;gap:6px}.player-detail-debt b{font-size:24px}
 .player-detail-debt p{font-size:11px;color:var(--muted);margin:0}
 @media(max-width:600px){.player-detail-debt{align-items:flex-start;flex-direction:column}.player-detail-total b{font-size:25px}}
+
+/* Home market average indices */
+.market-indices-panel{margin:16px 0;padding:18px 20px}
+.market-indices-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.market-indices-heading>div{display:grid;gap:4px}
+.market-indices-heading small{font-size:9px;letter-spacing:.14em;color:var(--accent)}
+.market-indices-heading b{font-size:16px}
+.market-indices-heading>span{font-size:10px;color:var(--muted)}
+.market-indices-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.market-index-card{display:grid;gap:7px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
+.market-index-card small{font-size:12px;color:var(--muted)}
+.market-index-card b{font-size:clamp(22px,4vw,30px);font-variant-numeric:tabular-nums;letter-spacing:-.03em}
+.market-index-card span{font-size:13px;font-weight:700}
+.market-index-card em{font-size:10px;color:var(--muted);font-style:normal}
+@media(max-width:520px){.market-indices-panel{padding:14px}.market-indices-grid{gap:8px}.market-index-card{padding:12px}}
