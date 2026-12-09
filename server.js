@@ -157,9 +157,9 @@ async function ensureMetalSchema(){
  await pool.query("CREATE INDEX IF NOT EXISTS metal_trades_player_time_idx ON metal_trades(player_id,executed_at DESC)");
 }
 const CRYPTOS=[
- {symbol:"LEMON",name:"レモンコイン",initialPrice:120,issuedSupply:1000000000,volatility:"低変動",step:0.0015,maxStep:0.0045},
- {symbol:"SAKURA",name:"サクラコイン",initialPrice:850,issuedSupply:100000000,volatility:"中変動",step:0.007,maxStep:0.02},
- {symbol:"GALAXY",name:"ギャラクシーコイン",initialPrice:12500,issuedSupply:10000000,volatility:"高変動",step:0.022,maxStep:0.065}
+ {symbol:"LEMON",name:"レモンコイン",initialPrice:120,issuedSupply:1000000000,maxSupply:1000000000,circulatingSupply:720000000,volatility:"低変動",step:0.0015,maxStep:0.0045},
+ {symbol:"SAKURA",name:"サクラコイン",initialPrice:850,issuedSupply:100000000,maxSupply:100000000,circulatingSupply:65000000,volatility:"中変動",step:0.007,maxStep:0.02},
+ {symbol:"GALAXY",name:"ギャラクシーコイン",initialPrice:12500,issuedSupply:10000000,maxSupply:10000000,circulatingSupply:5000000,volatility:"高変動",step:0.022,maxStep:0.065}
 ];
 let cryptoSchemaReady=Promise.resolve();
 async function ensureCryptoSchema(){
@@ -170,6 +170,10 @@ async function ensureCryptoSchema(){
  await pool.query("CREATE TABLE IF NOT EXISTS crypto_holdings(player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,symbol varchar(12) NOT NULL,quantity numeric(24,8) NOT NULL DEFAULT 0 CHECK(quantity>=0),average_cost_jpy numeric(20,6) NOT NULL DEFAULT 0,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(player_id,symbol))");
  await pool.query("CREATE TABLE IF NOT EXISTS crypto_trades(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,symbol varchar(12) NOT NULL,side varchar(4) NOT NULL CHECK(side IN ('BUY','SELL')),quantity numeric(24,8) NOT NULL,price_jpy numeric(20,6) NOT NULL,fee_jpy bigint NOT NULL,total_jpy bigint NOT NULL,realized_profit_jpy bigint NOT NULL DEFAULT 0,executed_at timestamptz NOT NULL DEFAULT now())");
  await pool.query("CREATE INDEX IF NOT EXISTS crypto_trades_player_time_idx ON crypto_trades(player_id,executed_at DESC)");
+ await pool.query("CREATE TABLE IF NOT EXISTS crypto_market_activity(id bigserial PRIMARY KEY,symbol varchar(12) NOT NULL,volume_coins numeric(24,8) NOT NULL,volume_jpy numeric(24,2) NOT NULL,buy_volume_jpy numeric(24,2) NOT NULL,sell_volume_jpy numeric(24,2) NOT NULL,trade_count integer NOT NULL,recorded_at timestamptz NOT NULL DEFAULT now())");
+ await pool.query("CREATE INDEX IF NOT EXISTS crypto_market_activity_symbol_time_idx ON crypto_market_activity(symbol,recorded_at DESC)");
+ await pool.query("CREATE TABLE IF NOT EXISTS crypto_news(id bigserial PRIMARY KEY,symbol varchar(12) NOT NULL,category varchar(30) NOT NULL,headline varchar(180) NOT NULL,body text NOT NULL,impact_pct numeric(8,3) NOT NULL,published_at timestamptz NOT NULL DEFAULT now())");
+ await pool.query("CREATE INDEX IF NOT EXISTS crypto_news_time_idx ON crypto_news(published_at DESC)");
  for(const c of CRYPTOS){
   await pool.query("INSERT INTO crypto_quotes(symbol,name,price_jpy,daily_open_jpy,volatility) VALUES($1,$2,$3,$3,$4) ON CONFLICT(symbol) DO NOTHING",[c.symbol,c.name,c.initialPrice,c.volatility]);
   const q=await pool.query("SELECT price_jpy FROM crypto_quotes WHERE symbol=$1",[c.symbol]);
@@ -192,15 +196,53 @@ async function updateCryptoQuotes(){
    const next=Math.max(0.01,Number((oldPrice*(1+move)).toFixed(4)));
    await client.query("UPDATE crypto_quotes SET price_jpy=$1,daily_open_jpy=$2,daily_open_at=CASE WHEN $3 THEN now() ELSE daily_open_at END,quoted_at=now() WHERE symbol=$4",[next,reset?oldPrice:q.rows[0].daily_open_jpy,reset,c.symbol]);
    await client.query("INSERT INTO crypto_price_history(symbol,price_jpy) VALUES($1,$2)",[c.symbol,next]);
+   const activityCoins=c.circulatingSupply*(0.000002+Math.random()*0.00004),activityJpy=activityCoins*next,buyRatio=0.3+Math.random()*0.4;
+   await client.query("INSERT INTO crypto_market_activity(symbol,volume_coins,volume_jpy,buy_volume_jpy,sell_volume_jpy,trade_count) VALUES($1,$2,$3,$4,$5,$6)",[c.symbol,activityCoins,activityJpy,activityJpy*buyRatio,activityJpy*(1-buyRatio),10+Math.floor(Math.random()*71)]);
   }
   await client.query("DELETE FROM crypto_price_history WHERE quoted_at<now()-interval '30 days'");
+  await client.query("DELETE FROM crypto_market_activity WHERE recorded_at<now()-interval '30 days'");
+  await client.query("DELETE FROM crypto_news WHERE published_at<now()-interval '90 days'");
   await client.query("COMMIT");
  }catch(e){await client.query("ROLLBACK");console.error("Crypto quote update failed:",e.message)}
  finally{client.release()}
 }
 
-async function refreshMetalQuotes(){
+async function generateCryptoNews(){
  if(!pool)return;
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const lock=await client.query("SELECT pg_try_advisory_xact_lock(74201932) AS locked");
+  if(!lock.rows[0].locked){await client.query("ROLLBACK");return}
+  const c=CRYPTOS[Math.floor(Math.random()*CRYPTOS.length)];
+  const positive=Math.random()>=0.5;
+  const events=positive?[
+   ["技術開発","大型アップデート計画を発表","開発チームが処理性能と使いやすさを改善する大型アップデート計画を発表しました。"],
+   ["企業提携","決済サービスとの提携を発表","新たな決済サービスとの連携計画が公表され、利用場面の拡大に期待が集まっています。"],
+   ["採用拡大","新たなサービスで採用を検討","複数のデジタルサービスで採用に向けた検討が進んでいると発表されました。"],
+   ["エコシステム","開発者支援プログラムを開始","関連アプリやサービスの開発を支援するプログラムが始まり、エコシステムの拡大が期待されています。"]
+  ]:[
+   ["規制動向","主要地域で規制案が公表","主要地域で暗号資産サービスに関する規制案が公表され、事業者の対応コストや利用環境への影響が注目されています。"],
+   ["セキュリティ","関連サービスで安全性の調査","関連サービスの安全性について調査が始まり、運営側の説明と再発防止策が注目されています。"],
+   ["開発遅延","予定していた更新の延期を発表","予定されていたネットワーク更新の延期が発表され、開発計画への影響が懸念されています。"],
+   ["利用動向","主要サービスの利用が一時減少","関連サービスの利用指標が弱含み、短期的な需要を慎重に見る動きが広がっています。"]
+  ];
+  const ev=events[Math.floor(Math.random()*events.length)],range=c.volatility==="低変動"?1.2:c.volatility==="中変動"?2.8:5.0;
+  const impact=(0.35+Math.random()*range)*(positive?1:-1),q=await client.query("SELECT price_jpy FROM crypto_quotes WHERE symbol=$1 FOR UPDATE",[c.symbol]);
+  if(!q.rowCount){await client.query("ROLLBACK");return}
+  const next=Math.max(0.01,Number((Number(q.rows[0].price_jpy)*(1+impact/100)).toFixed(6)));
+  const headline=c.name+"、"+ev[1];
+  const body=ev[2]+" このニュースはゲーム内市場の需給心理を表現した架空イベントです。実在の暗号資産や団体の発表ではありません。";
+  await client.query("UPDATE crypto_quotes SET price_jpy=$1,quoted_at=now() WHERE symbol=$2",[next,c.symbol]);
+  await client.query("INSERT INTO crypto_price_history(symbol,price_jpy) VALUES($1,$2)",[c.symbol,next]);
+  await client.query("INSERT INTO crypto_news(symbol,category,headline,body,impact_pct) VALUES($1,$2,$3,$4,$5)",[c.symbol,ev[0],headline,body,impact]);
+  await client.query("COMMIT");
+  console.log("Simulated crypto news generated:",c.symbol,impact.toFixed(2)+"%");
+ }catch(e){await client.query("ROLLBACK");console.error("Crypto news generation failed:",e.message)}
+ finally{client.release()}
+}
+
+async function refreshMetalQuotes(){ if(!pool)return;
  try{
   const response=await fetch("https://standardbullion.com/spot-prices.json",{headers:{"User-Agent":"WorldStockTrader/0.1 (educational simulation)"},signal:AbortSignal.timeout(15000)});
   if(!response.ok)throw new Error("Metal price source returned "+response.status);
@@ -682,13 +724,16 @@ app.post("/api/metals/trade",db,auth,async(req,res,next)=>{const client=await po
 
 app.get("/api/crypto",db,auth,async(req,res,next)=>{try{
  await cryptoSchemaReady;
- const [quotes,holdings,trades,cash]=await Promise.all([
+ const [quotes,holdings,trades,cash,activity,news]=await Promise.all([
   pool.query("SELECT q.*,ROUND((q.price_jpy-q.daily_open_jpy)/NULLIF(q.daily_open_jpy,0)*100,2) AS change_pct,(SELECT json_agg(json_build_object('price_jpy',h.price_jpy,'quoted_at',h.quoted_at) ORDER BY h.quoted_at) FROM (SELECT price_jpy,quoted_at FROM crypto_price_history WHERE symbol=q.symbol ORDER BY quoted_at DESC LIMIT 120) h) AS history FROM crypto_quotes q ORDER BY CASE q.symbol WHEN 'LEMON' THEN 1 WHEN 'SAKURA' THEN 2 ELSE 3 END"),
   pool.query("SELECT h.symbol,q.name,h.quantity,h.average_cost_jpy,q.price_jpy,h.quantity*q.price_jpy AS market_value_jpy,h.quantity*(q.price_jpy-h.average_cost_jpy) AS unrealized_profit_jpy FROM crypto_holdings h JOIN crypto_quotes q ON q.symbol=h.symbol WHERE h.player_id=$1 AND h.quantity>0 ORDER BY market_value_jpy DESC",[req.player.id]),
   pool.query("SELECT * FROM crypto_trades WHERE player_id=$1 ORDER BY executed_at DESC LIMIT 100",[req.player.id]),
-  pool.query("SELECT cash_jpy FROM players WHERE id=$1",[req.player.id])
+  pool.query("SELECT cash_jpy FROM players WHERE id=$1",[req.player.id]),
+  pool.query("SELECT symbol,SUM(volume_coins) AS volume_coins,SUM(volume_jpy) AS volume_jpy,SUM(buy_volume_jpy) AS buy_volume_jpy,SUM(sell_volume_jpy) AS sell_volume_jpy,SUM(trade_count)::int AS trade_count,MAX(recorded_at) AS updated_at FROM crypto_market_activity WHERE recorded_at>=now()-interval '24 hours' GROUP BY symbol"),
+  pool.query("SELECT id,symbol,category,headline,body,impact_pct,published_at FROM crypto_news ORDER BY published_at DESC LIMIT 12")
  ]);
- res.json({quotes:quotes.rows.map(q=>({...q,issued_supply:CRYPTOS.find(c=>c.symbol===q.symbol)?.issuedSupply||0})),holdings:holdings.rows,trades:trades.rows,cashJpy:Number(cash.rows[0]?.cash_jpy||0),feeRate:TRADE_FEE_RATE,updatedAt:new Date().toISOString()});
+ const stats=Object.fromEntries(activity.rows.map(x=>[x.symbol,x]));
+ res.json({quotes:quotes.rows.map(q=>{const c=CRYPTOS.find(x=>x.symbol===q.symbol)||{},a=stats[q.symbol]||{};return {...q,issued_supply:c.issuedSupply||0,max_supply:c.maxSupply||c.issuedSupply||0,circulating_supply:c.circulatingSupply||0,market_cap_jpy:Number(q.price_jpy)*(c.circulatingSupply||0),fully_diluted_valuation_jpy:Number(q.price_jpy)*(c.maxSupply||c.issuedSupply||0),volume_24h_coins:Number(a.volume_coins||0),volume_24h_jpy:Number(a.volume_jpy||0),buy_volume_24h_jpy:Number(a.buy_volume_jpy||0),sell_volume_24h_jpy:Number(a.sell_volume_jpy||0),trade_count_24h:Number(a.trade_count||0)}}),holdings:holdings.rows,trades:trades.rows,news:news.rows,cashJpy:Number(cash.rows[0]?.cash_jpy||0),feeRate:TRADE_FEE_RATE,updatedAt:new Date().toISOString()});
  }catch(e){next(e)}});
 app.get("/api/crypto/:symbol/history",db,auth,async(req,res,next)=>{try{
  await cryptoSchemaReady;
@@ -1005,4 +1050,4 @@ async function generateSimulatedNews(){
  }catch(e){await client.query("ROLLBACK");console.error("Simulated news generation failed:",e.message)}
  finally{client.release()}
 }
-app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);bankSchemaReady=ensureBankSchema();achievementSchemaReady=ensureAchievementSchema();achievementSchemaReady.catch(e=>console.error("Achievement schema initialization failed:",e.message));bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);cryptoSchemaReady.then(()=>updateCryptoQuotes()).catch(e=>console.error("Initial crypto update failed:",e.message));setInterval(()=>cryptoSchemaReady.then(()=>updateCryptoQuotes()),60000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),15000);setInterval(()=>applyEarningsImpacts(),1800000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),1800000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000);metalSchemaReady=ensureMetalSchema();cryptoSchemaReady=ensureCryptoSchema();cryptoSchemaReady.catch(e=>console.error("Crypto schema initialization failed:",e.message));economicCalendarReady=ensureEconomicCalendar();economicCalendarReady.catch(e=>console.error("Economic calendar initialization failed:",e.message));setTimeout(()=>economicCalendarReady.then(()=>processEconomicCalendar()),20000);setInterval(()=>economicCalendarReady.then(()=>processEconomicCalendar()),60000);metalSchemaReady.then(()=>initializeUsdJpyRate()).then(()=>refreshMetalQuotes()).catch(e=>console.error("Metal price initialization failed:",e.message));setInterval(()=>metalSchemaReady.then(()=>refreshMetalQuotes()),900000)});
+app.listen(PORT,()=>{console.log("World Stock Trader listening on "+PORT);bankSchemaReady=ensureBankSchema();achievementSchemaReady=ensureAchievementSchema();achievementSchemaReady.catch(e=>console.error("Achievement schema initialization failed:",e.message));bankSchemaReady.catch(e=>console.error("Bank schema initialization failed:",e.message));seedCompanyMaster().catch(e=>console.error("Company master seed failed:",e.message));setTimeout(()=>updateSimulatedMarket(),5000);setInterval(()=>updateSimulatedMarket(),60000);cryptoSchemaReady.then(()=>updateCryptoQuotes()).catch(e=>console.error("Initial crypto update failed:",e.message));setInterval(()=>cryptoSchemaReady.then(()=>updateCryptoQuotes()),60000);setTimeout(()=>cryptoSchemaReady.then(()=>generateCryptoNews()),30000);setInterval(()=>cryptoSchemaReady.then(()=>generateCryptoNews()),14400000);setTimeout(()=>processLimitOrders(),12000);setInterval(()=>processLimitOrders(),15000);setTimeout(()=>processStopOrders(),18000);setInterval(()=>processStopOrders(),15000);setTimeout(()=>processCreditMaturities(),22000);setInterval(()=>processCreditMaturities(),60000);setTimeout(()=>applyEarningsImpacts(),15000);setInterval(()=>applyEarningsImpacts(),1800000);setTimeout(()=>generateSimulatedNews(),15000);setInterval(()=>generateSimulatedNews(),1800000);setTimeout(()=>processDividends(),25000);setInterval(()=>processDividends(),60000);setTimeout(()=>captureAssetSnapshots(),30000);setInterval(()=>captureAssetSnapshots(),300000);initializeUsdJpyRate();setInterval(()=>refreshUsdJpyRate(),1800000);metalSchemaReady=ensureMetalSchema();cryptoSchemaReady=ensureCryptoSchema();cryptoSchemaReady.catch(e=>console.error("Crypto schema initialization failed:",e.message));economicCalendarReady=ensureEconomicCalendar();economicCalendarReady.catch(e=>console.error("Economic calendar initialization failed:",e.message));setTimeout(()=>economicCalendarReady.then(()=>processEconomicCalendar()),20000);setInterval(()=>economicCalendarReady.then(()=>processEconomicCalendar()),60000);metalSchemaReady.then(()=>initializeUsdJpyRate()).then(()=>refreshMetalQuotes()).catch(e=>console.error("Metal price initialization failed:",e.message));setInterval(()=>metalSchemaReady.then(()=>refreshMetalQuotes()),900000)});
