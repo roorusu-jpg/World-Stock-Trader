@@ -305,3 +305,9 @@
 .trade-quick-quantities button:hover{border-color:var(--accent);color:var(--accent)}
 .trade-quick-quantities button[data-trade-max]{background:var(--side-active);border-color:var(--accent);color:var(--accent)}
 #tradeAvailableHint{display:block;margin-top:8px;font-size:11px}
+
+
+/* Partial bank repayment controls */
+.bank-repay-controls{display:flex;flex-wrap:wrap;gap:6px;min-width:190px}
+.bank-repay-controls input{width:130px;min-width:0;padding:8px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text)}
+.bank-repay-controls .btn{white-space:nowrap;font-size:11px;padding:8px 10px}
