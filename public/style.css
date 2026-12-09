@@ -282,3 +282,7 @@
 .crypto-news-item p{font-size:12px;line-height:1.7;color:var(--muted);margin:0}
 .crypto-news-item>strong{font-size:14px;white-space:nowrap}
 @media(max-width:560px){.crypto-market-stats{grid-template-columns:1fr 1fr;padding:10px}.crypto-market-stats b{font-size:12px}.crypto-news-item{gap:8px}.crypto-news-item>strong{font-size:12px}}
+
+/* Keep precious-metal prices on a single line on narrow screens. */
+.metal-price-value{display:inline-block;white-space:nowrap;word-break:keep-all;overflow-wrap:normal;flex-shrink:0;font-size:clamp(14px,2.8vw,20px)}
+@media(max-width:520px){.chart-heading{gap:8px}.chart-heading .metal-price-value{font-size:clamp(13px,3.4vw,18px)}}
