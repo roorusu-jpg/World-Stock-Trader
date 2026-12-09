@@ -36,7 +36,7 @@ async function finish(skipped){try{await api("/api/tutorial",{method:"PATCH",bod
 function stat(a,b,c){return '<div class="stat"><label>'+a+'</label><b>'+b+'</b><small class="muted">'+c+'</small></div>'}
 function renderHome(){
  $("#title").textContent="ホーム";
- content.innerHTML='<div class="hero"><small>WELCOME TO THE GLOBAL MARKET</small><h1>世界のマーケットを、<br>自分の戦略で動かそう。</h1><p>架空企業が成長し、新しい会社が上場していく、みんなで遊ぶ世界共通の株式シミュレーション。</p></div><div class="stats">'+stat("総資産","読み込み中…","現金＋保有株＋貴金属＋信用評価額－借入残高")+stat("保有銘柄","読み込み中…","ポートフォリオ")+stat("累計損益","読み込み中…","確定損益＋含み損益＋配当金")+stat("プレイヤー順位","—","グローバルランキング")+'</div><div class="twocol"><div class="panel"><b>マーケット概況</b><p>架空企業の株価がゲーム内の業績や市場の動きに応じて毎分変動します。</p><div class="chart"></div></div><div class="panel"><b>開発ステータス</b><p>プレイヤー登録・名前の重複防止・プロフィール保存・仮想初期資金の保存が利用できます。</p><div class="notice">600銘柄の登録、仮想株価の自動変動を実装中。売買処理・ランキング集計は次の開発段階です。</div></div></div>';
+ content.innerHTML='<div class="hero"><small>WELCOME TO THE GLOBAL MARKET</small><h1>世界のマーケットを、<br>自分の戦略で動かそう。</h1><p>架空企業が成長し、新しい会社が上場していく、みんなで遊ぶ世界共通の株式シミュレーション。</p></div><div class="stats">'+stat("総資産","読み込み中…","現金＋保有株＋貴金属＋信用評価額－借入残高")+stat("保有銘柄","読み込み中…","ポートフォリオ")+stat("累計損益","読み込み中…","確定損益＋含み損益＋配当金")+stat("プレイヤー順位","—","グローバルランキング")+'</div><div class="panel market-indices-panel"><div class="market-indices-heading"><div><small>WORLD STOCK MARKET</small><b>市場平均株価</b></div><span id="marketIndicesUpdated">更新中…</span></div><div class="market-indices-grid" id="marketIndicesGrid"><div class="market-index-card"><small>🇯🇵 日本市場平均</small><b>—</b><span>読み込み中…</span></div><div class="market-index-card"><small>🇺🇸 米国市場平均</small><b>—</b><span>読み込み中…</span></div></div><p class="market-footnote">ゲーム内の架空銘柄を使った独自指数です。基準値1,000。実際の日経平均株価・米国株価指数ではありません。</p></div><div class="twocol"><div class="panel"><b>マーケット概況</b><p>架空企業の株価がゲーム内の業績や市場の動きに応じて毎分変動します。</p><div class="chart"></div></div><div class="panel"><b>開発ステータス</b><p>プレイヤー登録・名前の重複防止・プロフィール保存・仮想初期資金の保存が利用できます。</p><div class="notice">600銘柄の登録、仮想株価の自動変動を実装中。売買処理・ランキング集計は次の開発段階です。</div></div></div>';
  api("/api/portfolio").then(d=>{
   const totalEl=content.querySelector(".stats .stat:nth-child(1) b");
   if(totalEl)totalEl.textContent=money(d.totalAssetsJpy);
@@ -47,6 +47,16 @@ function renderHome(){
  }).catch(()=>{
   content.querySelectorAll(".stats .stat b").forEach(el=>{if(el.textContent==="読み込み中…")el.textContent="—"})
  });
+ api("/api/market-indices").then(d=>{
+  const grid=$("#marketIndicesGrid");if(!grid)return;
+  const fmtIndex=n=>Number(n).toLocaleString("ja-JP",{minimumFractionDigits:2,maximumFractionDigits:2});
+  grid.innerHTML=(d.indices||[]).map(x=>{
+   const available=x.value!==null&&Number.isFinite(Number(x.value)),pct=Number(x.changePct||0),cls=pct>0?"up":pct<0?"down":"";
+   const change=available?(pct>0?"+":"")+pct.toFixed(2)+"%":"データ待ち";
+   return '<div class="market-index-card"><small>'+(x.market==="JP"?"🇯🇵 ":"🇺🇸 ")+escapeHtml(x.name)+'</small><b>'+ (available?fmtIndex(x.value):"—")+'</b><span class="'+cls+'">'+change+'</span><em>'+Number(x.constituents||0)+' 銘柄</em></div>';
+  }).join("");
+  $("#marketIndicesUpdated").textContent="株価データから算出";
+ }).catch(()=>{const grid=$("#marketIndicesGrid");if(grid)grid.innerHTML='<p class="market-empty">市場平均を取得できませんでした。</p>'});
 }
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function companyLogo(ticker,name,extraClass=""){
