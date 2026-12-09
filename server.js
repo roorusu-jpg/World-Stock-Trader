@@ -508,10 +508,10 @@ app.post("/api/trade",db,auth,async(req,res,next)=>{
 app.get("/api/assets/history",db,auth,async(req,res,next)=>{try{
  const period=String(req.query.period||"1M"),ranges={"1D":"1 day","1W":"7 days","1M":"30 days","3M":"90 days","1Y":"365 days","ALL":"10 years"};
  if(!ranges[period])return res.status(400).json({error:"INVALID_PERIOD"});
- await metalSchemaReady;await bankSchemaReady;
+ await metalSchemaReady;await cryptoSchemaReady;await bankSchemaReady;
  await pool.query(`INSERT INTO player_asset_snapshots(player_id,captured_at,cash_jpy,stock_value_jpy,total_assets_jpy)
   SELECT p.id,date_trunc('minute',now()),p.cash_jpy,stock.stock_value_jpy,
-   (p.cash_jpy+stock.stock_value_jpy+credit.credit_equity_jpy+metal.metal_value_jpy-debt.bank_debt_jpy)::bigint
+   (p.cash_jpy+stock.stock_value_jpy+credit.credit_equity_jpy+metal.metal_value_jpy+crypto.crypto_value_jpy-debt.bank_debt_jpy)::bigint
   FROM players p
   CROSS JOIN LATERAL(
    SELECT COALESCE(SUM(ROUND(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END)),0)::bigint AS stock_value_jpy
@@ -531,6 +531,11 @@ app.get("/api/assets/history",db,auth,async(req,res,next)=>{try{
    WHERE h.player_id=p.id AND h.quantity>0
   ) metal
   CROSS JOIN LATERAL(
+   SELECT COALESCE(SUM(h.quantity*q.price_jpy),0)::bigint AS crypto_value_jpy
+   FROM crypto_holdings h JOIN crypto_quotes q ON q.symbol=h.symbol
+   WHERE h.player_id=p.id AND h.quantity>0
+  ) crypto
+  CROSS JOIN LATERAL(
    SELECT COALESCE(SUM(bl.principal_jpy+CASE WHEN now()>bl.due_at
     THEN ROUND(bl.principal_jpy*bl.annual_interest_rate*bl.term_days/365+bl.principal_jpy*bl.annual_interest_rate*2*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.due_at))/86400)/365)
     ELSE ROUND(bl.principal_jpy*bl.annual_interest_rate*GREATEST(0,EXTRACT(EPOCH FROM(now()-bl.borrowed_at)))/31536000) END),0)::bigint AS bank_debt_jpy
@@ -543,7 +548,7 @@ app.get("/api/assets/history",db,auth,async(req,res,next)=>{try{
  res.json({period,history:q.rows});
  }catch(e){next(e)}});
 app.get("/api/portfolio",db,auth,async(req,res,next)=>{try{
- await metalSchemaReady;
+ await metalSchemaReady;await cryptoSchemaReady;
  const [p,h,t,credit,metalH,metalT,cryptoH,cryptoT]=await Promise.all([
   pool.query("SELECT cash_jpy FROM players WHERE id=$1",[req.player.id]),
   pool.query("SELECT c.ticker,c.name,c.market,c.currency,h.quantity,h.average_cost_jpy,COALESCE(q.price,0) AS price,COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END*h.quantity AS current_value_jpy,(COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END-h.average_cost_jpy)*h.quantity AS unrealized_profit_jpy FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE h.player_id=$1 AND h.quantity>0 ORDER BY current_value_jpy DESC",[req.player.id,USDJPY_RATE]),
@@ -672,7 +677,7 @@ app.get("/api/me",db,auth,async(req,res)=>{const [h,t]=await Promise.all([pool.q
 app.patch("/api/profile",db,auth,async(req,res,next)=>{try{const sets=[],v=[];if(req.body.displayName!==undefined){const n=String(req.body.displayName).trim().replace(/\s+/g," ");if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});v.push(n);sets.push("display_name=$"+v.length)}if(req.body.avatarKey!==undefined){if(!["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket","smile","grin","joy","star-eyes","cool","thinking","wink","happy","sun","moon","diamond","crown","fire","lightning","four-leaf","rainbow","heart","music","puzzle","comet"].includes(req.body.avatarKey))return res.status(400).json({error:"INVALID_AVATAR"});v.push(req.body.avatarKey);sets.push("avatar_key=$"+v.length)}if(req.body.themeKey!==undefined){if(!["midnight-green","blue-purple","light-gray","black-gold"].includes(req.body.themeKey))return res.status(400).json({error:"INVALID_THEME"});v.push(req.body.themeKey);sets.push("theme_key=$"+v.length)}if(!sets.length)return res.status(400).json({error:"NO_CHANGES"});sets.push("updated_at=now()");v.push(req.player.id);const q=await pool.query("UPDATE players SET "+sets.join(",")+" WHERE id=$"+v.length+" RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",v);res.json({player:q.rows[0]})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
 app.patch("/api/tutorial",db,auth,async(req,res,next)=>{try{const status={completed:Boolean(req.body.completed),skipped:Boolean(req.body.skipped)};const q=await pool.query("UPDATE players SET tutorial_status=$1::jsonb,updated_at=now() WHERE id=$2 RETURNING tutorial_status",[JSON.stringify(status),req.player.id]);res.json({tutorialStatus:q.rows[0].tutorial_status})}catch(e){next(e)}});
 app.get("/api/leaderboard",db,async(req,res,next)=>{try{
- await metalSchemaReady;await bankSchemaReady;await achievementSchemaReady;
+ await metalSchemaReady;await cryptoSchemaReady;await bankSchemaReady;await achievementSchemaReady;
  const bearer=String(req.headers.authorization||"");
  const token=bearer.startsWith("Bearer ")?bearer.slice(7):"";
  let currentPlayerId=null;
@@ -719,9 +724,10 @@ app.get("/api/players/:id/summary",db,auth,async(req,res,next)=>{try{
  ]);
  const stockTotal=await pool.query("SELECT COALESCE(SUM(h.quantity*COALESCE(q.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END),0)::bigint AS value_jpy FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) q ON true WHERE h.player_id=$1 AND h.quantity>0",[id,USDJPY_RATE]);
  const metalTotal=await pool.query("SELECT COALESCE(SUM(h.quantity*(q.ask_jpy_g+q.bid_jpy_g)/2),0)::bigint AS value_jpy FROM metal_holdings h JOIN metal_quotes q ON q.symbol=h.symbol WHERE h.player_id=$1 AND h.quantity>0",[id]);
- const cashJpy=Number(cash.rows[0]?.cash_jpy||0),stockJpy=Number(stockTotal.rows[0]?.value_jpy||0),metalJpy=Number(metalTotal.rows[0]?.value_jpy||0),creditJpy=Number(credit.rows[0]?.equity_jpy||0),debtJpy=Number(debt.rows[0]?.debt_jpy||0);
+ const cryptoTotal=await pool.query("SELECT COALESCE(SUM(h.quantity*q.price_jpy),0)::bigint AS value_jpy FROM crypto_holdings h JOIN crypto_quotes q ON q.symbol=h.symbol WHERE h.player_id=$1 AND h.quantity>0",[id]);
+ const cashJpy=Number(cash.rows[0]?.cash_jpy||0),stockJpy=Number(stockTotal.rows[0]?.value_jpy||0),metalJpy=Number(metalTotal.rows[0]?.value_jpy||0),cryptoJpy=Number(cryptoTotal.rows[0]?.value_jpy||0),creditJpy=Number(credit.rows[0]?.equity_jpy||0),debtJpy=Number(debt.rows[0]?.debt_jpy||0);
  const titleQ=await pool.query("SELECT equipped_title FROM player_title_settings WHERE player_id=$1",[id]);
- res.json({player:{...playerQ.rows[0],equipped_title:titleQ.rows[0]?.equipped_title||null},totalAssetsJpy:cashJpy+stockJpy+metalJpy+creditJpy-debtJpy,stocks:stocks.rows.map(x=>({...x,quantity:Number(x.quantity),market_value_jpy:Number(x.market_value_jpy)})),metals:metals.rows.map(x=>({...x,quantity:Number(x.quantity),market_value_jpy:Number(x.market_value_jpy)})),bankDebtJpy:debtJpy});
+ res.json({player:{...playerQ.rows[0],equipped_title:titleQ.rows[0]?.equipped_title||null},totalAssetsJpy:cashJpy+stockJpy+metalJpy+cryptoJpy+creditJpy-debtJpy,stocks:stocks.rows.map(x=>({...x,quantity:Number(x.quantity),market_value_jpy:Number(x.market_value_jpy)})),metals:metals.rows.map(x=>({...x,quantity:Number(x.quantity),market_value_jpy:Number(x.market_value_jpy)})),cryptos:cryptos.rows.map(x=>({...x,quantity:Number(x.quantity),market_value_jpy:Number(x.market_value_jpy)})),bankDebtJpy:debtJpy});
  }catch(e){next(e)}});
 app.get("/api/achievements",db,auth,async(req,res,next)=>{try{await achievementSchemaReady;await unlockAchievements(req.player.id);
  const [u,t]=await Promise.all([pool.query("SELECT achievement_key,unlocked_at FROM player_achievement_unlocks WHERE player_id=$1",[req.player.id]),pool.query("SELECT equipped_title FROM player_title_settings WHERE player_id=$1",[req.player.id])]);
