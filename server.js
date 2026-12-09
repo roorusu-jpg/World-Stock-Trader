@@ -34,13 +34,13 @@ app.get("/api/banks",db,auth,async(req,res,next)=>{try{
  await bankSchemaReady;
  await pool.query("UPDATE bank_loans SET status='OVERDUE' WHERE player_id=$1 AND status='ACTIVE' AND due_at<=now()",[req.player.id]);
  const [assetQ,loanQ]=await Promise.all([
-  pool.query("SELECT p.cash_jpy+COALESCE((SELECT SUM(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END) FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE h.player_id=p.id AND h.quantity>0),0)-COALESCE((SELECT SUM(bl.principal_jpy) FROM bank_loans bl WHERE bl.player_id=p.id AND bl.status IN ('ACTIVE','OVERDUE')),0) AS assets_jpy FROM players p WHERE p.id=$1",[req.player.id,USDJPY_RATE]),
+  pool.query("SELECT p.cash_jpy+COALESCE((SELECT SUM(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END) FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE h.player_id=p.id AND h.quantity>0),0)-COALESCE((SELECT SUM(COALESCE(bl.remaining_principal_jpy,bl.principal_jpy)) FROM bank_loans bl WHERE bl.player_id=p.id AND bl.status IN ('ACTIVE','OVERDUE')),0) AS assets_jpy FROM players p WHERE p.id=$1",[req.player.id,USDJPY_RATE]),
   pool.query("SELECT * FROM bank_loans WHERE player_id=$1 ORDER BY borrowed_at DESC LIMIT 100",[req.player.id])
  ]);
- const assets=Number(assetQ.rows[0]?.assets_jpy||0),loans=loanQ.rows.map(l=>{const interest=l.status==="REPAID"?Number(l.interest_paid_jpy||0):bankLoanInterest(l);return {...l,accrued_interest_jpy:interest,total_due_jpy:l.status==="REPAID"?0:Number(l.principal_jpy)+interest}});
- const outstanding=loans.filter(l=>l.status!=="REPAID").reduce((sum,l)=>sum+Number(l.principal_jpy),0);
+ const assets=Number(assetQ.rows[0]?.assets_jpy||0),loans=loanQ.rows.map(l=>{const remaining=Number(l.remaining_principal_jpy??l.principal_jpy),interest=l.status==="REPAID"?0:bankLoanInterest(l);return {...l,remaining_principal_jpy:remaining,accrued_interest_jpy:interest,total_due_jpy:l.status==="REPAID"?0:remaining+interest}});
+ const outstanding=loans.filter(l=>l.status!=="REPAID").reduce((sum,l)=>sum+Number(l.remaining_principal_jpy),0);
  const banks=BANKS.map(b=>{const limit=Math.min(b.maxLoanJpy,Math.floor(assets*b.assetMultiple)),available=Math.max(0,limit-outstanding);return {...b,limit_jpy:limit,available_jpy:available,outstanding_principal_jpy:outstanding}});
- res.json({banks,loans,totalAssetsJpy:Math.round(assets),outstandingPrincipalJpy:outstanding,totalDueJpy:loans.filter(l=>l.status!=="REPAID").reduce((sum,l)=>sum+Number(l.total_due_jpy),0)});
+ res.json({banks,loans,cashJpy:Number(req.player.cash_jpy),totalAssetsJpy:Math.round(assets),outstandingPrincipalJpy:outstanding,totalDueJpy:loans.filter(l=>l.status!=="REPAID").reduce((sum,l)=>sum+Number(l.total_due_jpy),0)});
  }catch(e){next(e)}});
 app.post("/api/banks/:bankKey/borrow",db,auth,async(req,res,next)=>{const client=await pool.connect();try{
  await bankSchemaReady;
@@ -50,7 +50,7 @@ app.post("/api/banks/:bankKey/borrow",db,auth,async(req,res,next)=>{const client
  const player=await client.query("SELECT id,cash_jpy FROM players WHERE id=$1 FOR UPDATE",[req.player.id]);
  if(!player.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"PLAYER_NOT_FOUND"})}
  const assetsQ=await client.query("SELECT p.cash_jpy+COALESCE((SELECT SUM(h.quantity*COALESCE(mq.price,0)*CASE WHEN c.currency='USD' THEN $2::numeric ELSE 1 END) FROM holdings h JOIN companies c ON c.id=h.company_id LEFT JOIN LATERAL(SELECT price FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE h.player_id=p.id AND h.quantity>0),0)-COALESCE((SELECT SUM(bl.principal_jpy) FROM bank_loans bl WHERE bl.player_id=p.id AND bl.status IN ('ACTIVE','OVERDUE')),0) AS assets_jpy FROM players p WHERE p.id=$1",[req.player.id,USDJPY_RATE]);
- const outstandingQ=await client.query("SELECT COALESCE(SUM(principal_jpy),0)::bigint AS amount FROM bank_loans WHERE player_id=$1 AND status IN ('ACTIVE','OVERDUE')",[req.player.id]);
+ const outstandingQ=await client.query("SELECT COALESCE(SUM(COALESCE(remaining_principal_jpy,principal_jpy)),0)::bigint AS amount FROM bank_loans WHERE player_id=$1 AND status IN ('ACTIVE','OVERDUE')",[req.player.id]);
  const limit=Math.min(bank.maxLoanJpy,Math.floor(Number(assetsQ.rows[0].assets_jpy)*bank.assetMultiple)),available=Math.max(0,limit-Number(outstandingQ.rows[0].amount));
  if(amount>available){await client.query("ROLLBACK");return res.status(409).json({error:"LOAN_LIMIT_EXCEEDED",message:"この銀行で借りられる残りの上限は"+available.toLocaleString("ja-JP")+"円です。"})}
  const created=await client.query("INSERT INTO bank_loans(player_id,bank_key,bank_name,principal_jpy,annual_interest_rate,term_days,due_at) VALUES($1,$2,$3,$4,$5,$6,now()+$7::double precision*interval '1 day') RETURNING *",[req.player.id,bank.key,bank.name,amount,bank.annualRate,term,term]);
@@ -62,11 +62,13 @@ app.post("/api/bank-loans/:id/repay",db,auth,async(req,res,next)=>{const client=
  const player=await client.query("SELECT id,cash_jpy FROM players WHERE id=$1 FOR UPDATE",[req.player.id]);
  const q=await client.query("SELECT * FROM bank_loans WHERE id=$1 AND player_id=$2 AND status IN ('ACTIVE','OVERDUE') FOR UPDATE",[req.params.id,req.player.id]);
  if(!q.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"BANK_LOAN_NOT_FOUND",message:"返済できる借入が見つかりません。"})}
- const loan=q.rows[0],interest=bankLoanInterest(loan),total=Number(loan.principal_jpy)+interest,cash=Number(player.rows[0].cash_jpy);
- if(cash<total){await client.query("ROLLBACK");return res.status(409).json({error:"INSUFFICIENT_CASH",message:"返済に必要な仮想資金が足りません。必要額："+total.toLocaleString("ja-JP")+"円"})}
- await client.query("UPDATE players SET cash_jpy=cash_jpy-$1,updated_at=now() WHERE id=$2",[total,req.player.id]);
- await client.query("UPDATE bank_loans SET status='REPAID',repaid_at=now(),interest_paid_jpy=$1,total_repaid_jpy=$2 WHERE id=$3",[interest,total,loan.id]);
- await client.query("COMMIT");res.json({success:true,principalJpy:Number(loan.principal_jpy),interestPaidJpy:interest,totalRepaidJpy:total});
+ const loan=q.rows[0],cash=Number(player.rows[0].cash_jpy),remaining=Number(loan.remaining_principal_jpy??loan.principal_jpy),interest=bankLoanInterest(loan);
+ const requested=Number(req.body.amountJpy),payment=Number.isSafeInteger(requested)?requested:remaining+interest;
+ if(payment<=0||payment>cash){await client.query("ROLLBACK");return res.status(409).json({error:"INVALID_REPAYMENT_AMOUNT",message:"返済額は1円以上、現在の現金以下で入力してください。現在の現金："+cash.toLocaleString("ja-JP")+"円"})}
+ const interestPaid=Math.min(payment,interest),principalPaid=Math.min(remaining,payment-interestPaid),newRemaining=remaining-principalPaid,paidTotal=interestPaid+principalPaid,finished=newRemaining===0;
+ await client.query("UPDATE players SET cash_jpy=cash_jpy-$1,updated_at=now() WHERE id=$2",[paidTotal,req.player.id]);
+ await client.query("UPDATE bank_loans SET remaining_principal_jpy=$1,accrued_interest_jpy=$2,interest_calculated_at=now(),interest_paid_jpy=COALESCE(interest_paid_jpy,0)+$3,total_repaid_jpy=COALESCE(total_repaid_jpy,0)+$4,status=CASE WHEN $5 THEN 'REPAID' ELSE status END,repaid_at=CASE WHEN $5 THEN now() ELSE NULL END WHERE id=$6",[newRemaining,interest-interestPaid,interestPaid,paidTotal,finished,loan.id]);
+ await client.query("COMMIT");res.json({success:true,principalPaidJpy:principalPaid,remainingPrincipalJpy:newRemaining,interestPaidJpy:interestPaid,totalRepaidJpy:paidTotal,remainingDueJpy:newRemaining+interest-interestPaid,fullyRepaid:finished});
  }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
 
 app.post("/api/players",db,async(req,res,next)=>{try{const n=String(req.body.displayName||"").trim().replace(/\s+/g," "),a=req.body.avatarKey||"candlestick-chart",th=req.body.themeKey||"midnight-green",aa=["candlestick-chart","chart-no-axes-combined","landmark","wallet","coins","globe","trophy","rocket","smile","grin","joy","star-eyes","cool","thinking","wink","happy","sun","moon","diamond","crown","fire","lightning","four-leaf","rainbow","heart","music","puzzle","comet"].concat(["finance-user","finance-crown","finance-diamond","finance-bull","finance-bear","finance-growth","finance-coins","finance-moneybag","finance-cash","finance-gold","finance-globe","finance-bank","finance-exchange","finance-news","finance-monitor","finance-vault","finance-clock","finance-trophy","finance-star","finance-medal","finance-rocket","finance-chess","finance-handshake","finance-invest","finance-uptrend"]),tt=["midnight-green","blue-purple","light-gray","black-gold"];if(!nameOk(n))return res.status(400).json({error:"INVALID_NAME",message:"名前は2〜20文字で入力してください。"});if(!aa.includes(a)||!tt.includes(th))return res.status(400).json({error:"INVALID_PROFILE"});const token=crypto.randomBytes(32).toString("base64url");const q=await pool.query("INSERT INTO players(display_name,avatar_key,theme_key,access_token_hash) VALUES($1,$2,$3,$4) RETURNING id,display_name,avatar_key,theme_key,cash_jpy,tutorial_status,created_at",[n,a,th,hash(token)]);res.status(201).json({player:q.rows[0],token})}catch(e){if(e.code==="23505")return res.status(409).json({error:"NAME_TAKEN",message:"そのプレイヤー名は既に使われています。"});next(e)}});
@@ -159,6 +161,11 @@ async function processRandomMarketEvents(){
 async function ensureBankSchema(){
  if(!pool)return;
  await pool.query("CREATE TABLE IF NOT EXISTS bank_loans(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),player_id uuid NOT NULL REFERENCES players(id) ON DELETE CASCADE,bank_key varchar(24) NOT NULL,bank_name varchar(80) NOT NULL,principal_jpy bigint NOT NULL CHECK(principal_jpy>0),annual_interest_rate numeric(8,6) NOT NULL,term_days integer NOT NULL CHECK(term_days IN (30,90,180,365)),borrowed_at timestamptz NOT NULL DEFAULT now(),due_at timestamptz NOT NULL,status varchar(16) NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','OVERDUE','REPAID')),repaid_at timestamptz,interest_paid_jpy bigint,total_repaid_jpy bigint)");
+ await pool.query("ALTER TABLE bank_loans ADD COLUMN IF NOT EXISTS remaining_principal_jpy bigint");
+ await pool.query("ALTER TABLE bank_loans ADD COLUMN IF NOT EXISTS accrued_interest_jpy bigint NOT NULL DEFAULT 0");
+ await pool.query("ALTER TABLE bank_loans ADD COLUMN IF NOT EXISTS interest_calculated_at timestamptz");
+ await pool.query("UPDATE bank_loans SET remaining_principal_jpy=principal_jpy WHERE remaining_principal_jpy IS NULL");
+ await pool.query("UPDATE bank_loans SET interest_calculated_at=borrowed_at WHERE interest_calculated_at IS NULL");
  await pool.query("CREATE INDEX IF NOT EXISTS bank_loans_player_status_idx ON bank_loans(player_id,status,due_at)");
 }
 
@@ -312,9 +319,10 @@ async function refreshMetalQuotes(){ if(!pool)return;
 }
 
 function bankLoanInterest(loan,now=Date.now()){
- const elapsed=Math.max(0,(now-new Date(loan.borrowed_at).getTime())/86400000),term=Number(loan.term_days),principal=Number(loan.principal_jpy),rate=Number(loan.annual_interest_rate);
- const regularDays=Math.min(elapsed,term),lateDays=Math.max(0,elapsed-term);
- return Math.round(principal*rate*regularDays/365+principal*rate*2*lateDays/365);
+ const principal=Number(loan.remaining_principal_jpy??loan.principal_jpy),rate=Number(loan.annual_interest_rate),accrued=Number(loan.accrued_interest_jpy||0);
+ const from=new Date(loan.interest_calculated_at||loan.borrowed_at).getTime(),due=new Date(loan.due_at).getTime(),start=Math.min(now,Math.max(0,from));
+ const regularMs=Math.max(0,Math.min(now,due)-start),lateMs=Math.max(0,now-Math.max(start,due));
+ return Math.round(accrued+principal*rate*regularMs/(365*86400000)+principal*rate*2*lateMs/(365*86400000));
 }
 async function refreshUsdJpyRate(){
  if(!pool)return;
