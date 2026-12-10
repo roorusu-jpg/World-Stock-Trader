@@ -1133,7 +1133,7 @@ async function generateSimulatedNews(){
    ];
    const ev=events[Math.floor(Math.random()*events.length)],pct=Number((ev[2]+Math.random()*(ev[3]-ev[2])).toFixed(2))*(positive?1:-1);
    const title=(market==="JP"?"日本市場：":"米国市場：")+ev[0]+(positive?"への期待が広がる":"への懸念が強まる");
-   await client.query("WITH latest AS (SELECT DISTINCT ON(q.company_id) q.company_id,q.price FROM market_quotes q JOIN companies c ON c.id=q.company_id WHERE c.market=$1 AND c.is_fictional=true AND c.is_listed=true ORDER BY q.company_id,q.quoted_at DESC) INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) SELECT l.company_id,now(),GREATEST(CASE WHEN c.currency='JPY' THEN 1 ELSE 0.1 END,ROUND((l.price*(1+$2::numeric/100))::numeric,2)),l.price,(1000+floor(random()*30000))::bigint,'NEWS' FROM latest l JOIN companies c ON c.id=l.company_id",[market,pct]);
+   await client.query("WITH latest AS (SELECT DISTINCT ON(q.company_id) q.company_id,q.price FROM market_quotes q JOIN companies c ON c.id=q.company_id WHERE c.market=$1 AND c.is_fictional=true AND c.is_listed=true ORDER BY q.company_id,q.quoted_at DESC) INSERT INTO market_quotes(company_id,quoted_at,price,previous_close,volume,source) SELECT l.company_id,clock_timestamp(),GREATEST(CASE WHEN c.currency='JPY' THEN 1 ELSE 0.1 END,ROUND((l.price*(1+$2::numeric/100))::numeric,2)),l.price,(1000+floor(random()*30000))::bigint,'NEWS' FROM latest l JOIN companies c ON c.id=l.company_id",[market,pct]);
    const macroDetail=positive
     ?"今回の材料は、企業の売上や資金調達環境、投資家のリスク選好に影響する可能性があります。市場では景気や金融政策の先行きを見極めようとする動きが出ています。"
     :"今回の材料は、企業の売上見通しや資金調達コスト、投資家のリスク回避姿勢に影響する可能性があります。市場では先行きへの警戒から、業績や財務基盤を慎重に確認する動きが出ています。";
