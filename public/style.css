@@ -405,3 +405,12 @@
 .derivative-order .row{grid-column:1/-1}
 .derivative-order .row button{flex:1}
 @media(max-width:650px){.derivative-detail-stats{grid-template-columns:1fr 1fr}.derivative-detail-stats>div:last-child{grid-column:1/-1}.derivative-order{grid-template-columns:1fr}.derivative-order .row,.derivative-quick{grid-column:1}.derivative-market-table{min-width:560px}}
+
+.derivative-chart-controls{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 8px}
+.derivative-chart-controls .chart-periods,.derivative-chart-controls .chart-type-switch{display:flex;gap:6px;flex-wrap:wrap}
+.derivative-chart-controls button{border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:7px;padding:7px 12px;font-size:12px}
+.derivative-chart-controls button.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.derivative-chart{min-height:170px;margin:8px 0 18px}
+.derivative-price-svg{width:100%;min-width:560px;height:auto;display:block}
+.derivative-chart-caption{text-align:right;color:var(--muted);font-size:11px;margin-top:5px}
+@media(max-width:650px){.derivative-chart-controls{align-items:flex-start;flex-direction:column}.derivative-price-svg{min-width:620px}}
