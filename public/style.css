@@ -357,3 +357,5 @@
 .credit-repay-example>div .credit-en{font-size:10px;line-height:1.5}
 .credit-repay-example>div .credit-en{display:block}
 .credit-repay-warning .credit-en{margin-top:7px}
+
+.header-actions{display:flex;align-items:center;gap:10px}.language-toggle{border:1px solid var(--line);border-radius:22px;padding:8px 13px;background:var(--panel);color:var(--accent);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}.language-toggle:hover{border-color:var(--accent);background:var(--side-active)}@media(max-width:520px){.header-actions{gap:6px}.language-toggle{padding:7px 10px;font-size:11px}}
