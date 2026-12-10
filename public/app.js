@@ -594,19 +594,19 @@ const glossaryTerms=[
  {cat:"ETF・投資信託",term:"基準価額（きじゅんかがく）",en:"Net Asset Value (NAV)",desc:"投資信託の純資産を受益権口数で割って算出する1口あたりの価値です。取引所で売買されるETFの市場価格とは異なる場合があります。"},
  {cat:"ETF・投資信託",term:"分散投資（ぶんさんとうし）",en:"Diversification",desc:"複数の企業・業種・資産などに投資先を分けることです。特定の1社だけに投資する場合と比べ、値動きの影響を分散させる考え方です。"},
  {cat:"ETF・投資信託",term:"インデックス",en:"Index",desc:"市場や特定の銘柄群の値動きを数値で表した指数です。ETFの中には、特定の指数に連動することを目指すものがあります。"},
- {cat:"ETF・投資信託",term:"信託報酬（しんたくほうしゅう）",en:"Expense Ratio",desc:"投資信託やETFの運用・管理にかかる費用です。通常は保有期間中に信託財産から差し引かれます。"}
+ {cat:"ETF・投資信託",term:"信託報酬（しんたくほうしゅう）",en:"Expense Ratio",desc:"投資信託やETFの運用・管理にかかる費用です。通常は保有期間中に信託財産から差し引かれます。"},
+ {cat:"ETF・投資信託",term:"純資産総額（じゅんしさんそうがく）",en:"Total Net Assets",desc:"ETFや投資信託が保有する資産の合計から負債などを差し引いた金額です。ファンド全体の規模を表す目安になります。"},
+ {cat:"ETF・投資信託",term:"市場価格（しじょうかかく）",en:"Market Price",desc:"取引所で売買されているETFの価格です。需要と供給によって変わり、保有資産から計算する基準価額と異なることがあります。"},
+ {cat:"ETF・投資信託",term:"トラッキングエラー",en:"Tracking Error",desc:"ETFなどの値動きが、連動を目指す指数の値動きからどれくらいずれているかを示す指標です。数値が小さいほど、一般に指数との値動きの差が小さいことを表します。"},
+ {cat:"株式の基本",term:"発行済み株式数（はっこうずみかぶしきすう）",en:"Shares Outstanding",desc:"会社が発行し、株主などによって保有されている株式の総数です。株価に発行済み株式数を掛けると、時価総額を計算できます。"},
+ {cat:"株式の基本",term:"企業価値（きぎょうかち）",en:"Enterprise Value",desc:"会社の事業全体の価値を考えるための指標です。一般的には時価総額に有利子負債を加え、現金・現金同等物を差し引いて算出します。"},
+ {cat:"注文・売買",term:"スリッページ",en:"Slippage",desc:"注文時に想定していた価格と、実際に約定した価格との差です。価格が動きやすいときや、売買が少ない銘柄などで発生しやすくなります。"},
+ {cat:"チャート・分析",term:"移動平均線（いどうへいきんせん）",en:"Moving Average",desc:"一定期間の価格を平均し、その値をつないだ線です。日々の細かな変動をならして、価格の方向や流れを確認するために使われます。"}
+
 ];
 function renderGlossary(){
  $("#title").textContent="用語解説";
- const unexplainedTerms=[
-  {cat:"ETF・投資信託",term:"純資産総額（じゅんしさんそうがく）",en:"Total Net Assets"},
-  {cat:"ETF・投資信託",term:"市場価格（しじょうかかく）",en:"Market Price"},
-  {cat:"ETF・投資信託",term:"トラッキングエラー",en:"Tracking Error"},
-  {cat:"株式の基本",term:"発行済み株式数（はっこうずみかぶしきすう）",en:"Shares Outstanding"},
-  {cat:"株式の基本",term:"企業価値（きぎょうかち）",en:"Enterprise Value"},
-  {cat:"注文・売買",term:"スリッページ",en:"Slippage"},
-  {cat:"チャート・分析",term:"移動平均線（いどうへいきんせん）",en:"Moving Average"}
- ];
+ const unexplainedTerms=[];
  const cats=["すべて",...new Set([...glossaryTerms,...unexplainedTerms].map(x=>x.cat))];
  content.innerHTML='<div class="market-wrap"><div class="market-heading"><div><small>WORLD STOCK TRADER GUIDE</small><h2>用語解説</h2><p>ゲームに登場する用語を、説明済み・未説明に分けて確認できます。</p></div><span class="market-count">'+glossaryTerms.length+' 説明済み / '+unexplainedTerms.length+' 未説明</span></div><div class="glossary-tools"><input id="glossarySearch" class="news-search" type="search" placeholder="用語や説明から検索"><select id="glossaryCategory" aria-label="カテゴリー">'+cats.map(x=>'<option value="'+escapeHtml(x)+'">'+escapeHtml(x)+'</option>').join('')+'</select><select id="glossaryStatus" aria-label="説明状況"><option value="all">説明状況：すべて</option><option value="explained">説明済み</option><option value="unexplained">未説明</option></select></div><div class="glossary-status-summary"><span class="glossary-status-pill explained">説明済み '+glossaryTerms.length+'語</span><span class="glossary-status-pill pending">未説明 '+unexplainedTerms.length+'語</span></div><div id="glossaryCount" class="market-footnote"></div><div id="glossaryList" class="glossary-list"></div><p class="market-footnote">※「未説明」は用語名を把握しているものの、解説本文がまだない項目です。今後、説明を追加すると説明済みに移動します。</p><p class="market-footnote">※このページはゲーム内用語の学習用ガイドです。実際の金融商品の売買を勧めるものではありません。</p></div>';
  const search=$("#glossarySearch"),category=$("#glossaryCategory"),status=$("#glossaryStatus"),list=$("#glossaryList"),count=$("#glossaryCount");
