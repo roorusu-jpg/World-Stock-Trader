@@ -585,17 +585,34 @@ const glossaryTerms=[
  {cat:"市場・経済",term:"純利益（じゅんりえき）",en:"Net Income",desc:"売上から費用や税金などを差し引いた後に残る利益です。"},
  {cat:"市場・経済",term:"金利政策（きんりせいさく）",en:"Monetary Policy",desc:"中央銀行が政策金利などを通じて景気や物価の安定を目指す政策です。ゲーム内ニュースでは市場イベントの題材として扱います。"},
  {cat:"貴金属",term:"トロイオンス",en:"Troy Ounce",desc:"金・銀などの貴金属で使われる重さの単位。1トロイオンスは約31.1035グラムです。"},
- {cat:"貴金属",term:"貴金属スポット価格",en:"Spot Price",desc:"金・銀・プラチナ・パラジウムなどを、その時点で取引する際の参考価格です。ゲーム内価格は外部の参考価格を換算した目安です。"}
+ {cat:"貴金属",term:"貴金属スポット価格",en:"Spot Price",desc:"金・銀・プラチナ・パラジウムなどを、その時点で取引する際の参考価格です。ゲーム内価格は外部の参考価格を換算した目安です。"},
+
+ {cat:"ETF・投資信託",term:"ETF（上場投資信託）",en:"Exchange-Traded Fund",desc:"複数の株式や資産をまとめた金融商品で、株式のように市場で売買できます。このゲームでは運営が用意した6種類のETFを売買できます。"},
+ {cat:"ETF・投資信託",term:"構成銘柄（こうせいめいがら）",en:"Constituent Securities",desc:"ETFの中に組み入れられている個別の株式や資産のことです。構成銘柄の値動きがETF価格に影響します。"},
+ {cat:"ETF・投資信託",term:"構成比率（こうせいひりつ）",en:"Portfolio Weight",desc:"ETF全体の中で、それぞれの銘柄や資産が占める割合です。比率が高い構成銘柄ほど、ETFの値動きへの影響が大きくなります。"},
+ {cat:"ETF・投資信託",term:"分配金（ぶんぱいきん）",en:"Distribution",desc:"ETFが保有資産から得た収益などを投資家に分けるお金です。株式の配当金と似ていますが、分配の有無や金額は商品ごとに異なります。"},
+ {cat:"ETF・投資信託",term:"基準価額（きじゅんかがく）",en:"Net Asset Value (NAV)",desc:"投資信託の純資産を受益権口数で割って算出する1口あたりの価値です。取引所で売買されるETFの市場価格とは異なる場合があります。"},
+ {cat:"ETF・投資信託",term:"分散投資（ぶんさんとうし）",en:"Diversification",desc:"複数の企業・業種・資産などに投資先を分けることです。特定の1社だけに投資する場合と比べ、値動きの影響を分散させる考え方です。"},
+ {cat:"ETF・投資信託",term:"インデックス",en:"Index",desc:"市場や特定の銘柄群の値動きを数値で表した指数です。ETFの中には、特定の指数に連動することを目指すものがあります。"},
+ {cat:"ETF・投資信託",term:"信託報酬（しんたくほうしゅう）",en:"Expense Ratio",desc:"投資信託やETFの運用・管理にかかる費用です。通常は保有期間中に信託財産から差し引かれます。"}
 ];
 function renderGlossary(){
  $("#title").textContent="用語解説";
- const cats=["すべて",...new Set(glossaryTerms.map(x=>x.cat))];
- content.innerHTML='<div class="market-wrap"><div class="market-heading"><div><small>WORLD STOCK TRADER GUIDE</small><h2>用語解説</h2><p>株式・注文・損益・銀行など、ゲームに登場する言葉をやさしく解説します。</p></div><span class="market-count">'+glossaryTerms.length+' 用語</span></div><div class="glossary-tools"><input id="glossarySearch" class="news-search" type="search" placeholder="用語や説明から検索"><select id="glossaryCategory" aria-label="カテゴリー">'+cats.map(x=>'<option value="'+escapeHtml(x)+'">'+escapeHtml(x)+'</option>').join('')+'</select></div><div id="glossaryCount" class="market-footnote"></div><div id="glossaryList" class="glossary-list"></div><p class="market-footnote">※このページはゲーム内用語の学習用ガイドです。実際の金融商品の売買を勧めるものではありません。</p></div>';
- const search=$("#glossarySearch"),category=$("#glossaryCategory"),list=$("#glossaryList"),count=$("#glossaryCount");
- const draw=()=>{const q=search.value.trim().toLocaleLowerCase(),cat=category.value;const filtered=glossaryTerms.filter(x=>(cat==="すべて"||x.cat===cat)&&[x.term,x.en,x.desc,x.cat].join(" ").toLocaleLowerCase().includes(q));count.textContent=filtered.length+" / "+glossaryTerms.length+" 件を表示";list.innerHTML=filtered.length?filtered.map(x=>'<article class="glossary-card"><div class="glossary-card-top"><span class="glossary-category">'+escapeHtml(x.cat)+'</span><span class="glossary-en">'+escapeHtml(x.en)+'</span></div><h3>'+escapeHtml(x.term)+'</h3><p>'+escapeHtml(x.desc)+'</p></article>').join(""):'<div class="panel glossary-empty">該当する用語が見つかりませんでした。別のキーワードで検索してみてね。</div>'};
- search.oninput=draw;category.onchange=draw;draw();
+ const unexplainedTerms=[
+  {cat:"ETF・投資信託",term:"純資産総額（じゅんしさんそうがく）",en:"Total Net Assets"},
+  {cat:"ETF・投資信託",term:"市場価格（しじょうかかく）",en:"Market Price"},
+  {cat:"ETF・投資信託",term:"トラッキングエラー",en:"Tracking Error"},
+  {cat:"株式の基本",term:"発行済み株式数（はっこうずみかぶしきすう）",en:"Shares Outstanding"},
+  {cat:"株式の基本",term:"企業価値（きぎょうかち）",en:"Enterprise Value"},
+  {cat:"注文・売買",term:"スリッページ",en:"Slippage"},
+  {cat:"チャート・分析",term:"移動平均線（いどうへいきんせん）",en:"Moving Average"}
+ ];
+ const cats=["すべて",...new Set([...glossaryTerms,...unexplainedTerms].map(x=>x.cat))];
+ content.innerHTML='<div class="market-wrap"><div class="market-heading"><div><small>WORLD STOCK TRADER GUIDE</small><h2>用語解説</h2><p>ゲームに登場する用語を、説明済み・未説明に分けて確認できます。</p></div><span class="market-count">'+glossaryTerms.length+' 説明済み / '+unexplainedTerms.length+' 未説明</span></div><div class="glossary-tools"><input id="glossarySearch" class="news-search" type="search" placeholder="用語や説明から検索"><select id="glossaryCategory" aria-label="カテゴリー">'+cats.map(x=>'<option value="'+escapeHtml(x)+'">'+escapeHtml(x)+'</option>').join('')+'</select><select id="glossaryStatus" aria-label="説明状況"><option value="all">説明状況：すべて</option><option value="explained">説明済み</option><option value="unexplained">未説明</option></select></div><div class="glossary-status-summary"><span class="glossary-status-pill explained">説明済み '+glossaryTerms.length+'語</span><span class="glossary-status-pill pending">未説明 '+unexplainedTerms.length+'語</span></div><div id="glossaryCount" class="market-footnote"></div><div id="glossaryList" class="glossary-list"></div><p class="market-footnote">※「未説明」は用語名を把握しているものの、解説本文がまだない項目です。今後、説明を追加すると説明済みに移動します。</p><p class="market-footnote">※このページはゲーム内用語の学習用ガイドです。実際の金融商品の売買を勧めるものではありません。</p></div>';
+ const search=$("#glossarySearch"),category=$("#glossaryCategory"),status=$("#glossaryStatus"),list=$("#glossaryList"),count=$("#glossaryCount");
+ const draw=()=>{const q=search.value.trim().toLocaleLowerCase(),cat=category.value,st=status.value;const items=[...glossaryTerms.map(x=>({...x,status:"explained"})),...unexplainedTerms.map(x=>({...x,status:"unexplained",desc:"この用語の説明はまだ追加されていません。"}))];const filtered=items.filter(x=>(cat==="すべて"||x.cat===cat)&&(st==="all"||x.status===st)&&[x.term,x.en,x.desc,x.cat].join(" ").toLocaleLowerCase().includes(q));count.textContent=filtered.length+" / "+items.length+" 件を表示";list.innerHTML=filtered.length?filtered.map(x=>'<article class="glossary-card '+x.status+'"><div class="glossary-card-top"><span class="glossary-category">'+escapeHtml(x.cat)+'</span><span class="glossary-en">'+escapeHtml(x.en)+'</span></div><div class="glossary-card-status '+x.status+'">'+(x.status==="explained"?"✓ 説明済み":"！ 未説明")+'</div><h3>'+escapeHtml(x.term)+'</h3><p>'+escapeHtml(x.desc)+'</p></article>').join(""):'<div class="panel glossary-empty">該当する用語が見つかりませんでした。別のキーワードで検索してみてね。</div>'};
+ search.oninput=draw;category.onchange=draw;status.onchange=draw;draw();
 }
-
 
 async function renderCalendar(){
  $("#title").textContent="経済カレンダー";
