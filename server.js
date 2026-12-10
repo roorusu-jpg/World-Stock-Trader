@@ -234,7 +234,7 @@ async function ensureEtfSchema(){if(!pool)return;
 }
 async function updateEtfQuotes(){if(!pool)return;await etfSchemaReady;
  for(const e of ETFS){let ratio=1;
-  if(e.symbol==="WST-METAL"){const m=await pool.query("SELECT AVG((ask_jpy_g+bid_jpy_g)/2) AS avg FROM metal_quotes");ratio=1+Math.sin(Date.now()/7200000)*0.0008;}
+  if(e.symbol==="WST-METAL"){ratio=1+Math.sin(Date.now()/7200000)*0.0008;}
   else{const vals=await Promise.all(e.weights.map(async([market,weight])=>{const q=await pool.query("SELECT AVG(mq.price/NULLIF(mq.previous_close,0)) AS ratio FROM companies c JOIN LATERAL(SELECT price,previous_close FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE c.is_listed=true AND c.is_fictional=true AND c.market=$1 AND mq.price>0 AND mq.previous_close>0 AND ($2::text[]='{}' OR COALESCE(NULLIF(c.sector,''),c.metadata->>'sector',c.metadata->>'industry','')=ANY($2::text[]))",[market,e.sectors]);return {weight,ratio:Number(q.rows[0]?.ratio||1)}}));ratio=vals.reduce((v,x)=>v+x.weight*x.ratio,0)||1;}
   await pool.query("UPDATE etf_quotes SET previous_close_jpy=price_jpy,price_jpy=GREATEST(1,price_jpy*$2),quoted_at=now() WHERE symbol=$1",[e.symbol,Math.max(.97,Math.min(1.03,ratio))]);
   await pool.query("INSERT INTO etf_price_history(symbol,price_jpy) SELECT symbol,price_jpy FROM etf_quotes WHERE symbol=$1",[e.symbol]);
