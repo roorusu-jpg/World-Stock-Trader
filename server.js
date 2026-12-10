@@ -216,9 +216,9 @@ async function ensureMetalSchema(){
  await pool.query("CREATE INDEX IF NOT EXISTS metal_trades_player_time_idx ON metal_trades(player_id,executed_at DESC)");
 }
 const CRYPTOS=[
- {symbol:"LEMON",name:"レモンコイン",initialPrice:120,issuedSupply:1000000000,maxSupply:1000000000,circulatingSupply:720000000,volatility:"低変動",step:0.0015,maxStep:0.0045},
- {symbol:"SAKURA",name:"サクラコイン",initialPrice:850,issuedSupply:100000000,maxSupply:100000000,circulatingSupply:65000000,volatility:"中変動",step:0.007,maxStep:0.02},
- {symbol:"GALAXY",name:"ギャラクシーコイン",initialPrice:12500,issuedSupply:10000000,maxSupply:10000000,circulatingSupply:5000000,volatility:"高変動",step:0.022,maxStep:0.065}
+ {symbol:"LEMON",name:"レモンコイン",initialPrice:1000,issuedSupply:1000000000,maxSupply:1000000000,circulatingSupply:720000000,volatility:"低変動",step:0.0015,maxStep:0.0045},
+ {symbol:"SAKURA",name:"サクラコイン",initialPrice:10000,issuedSupply:100000000,maxSupply:100000000,circulatingSupply:65000000,volatility:"中変動",step:0.007,maxStep:0.02},
+ {symbol:"GALAXY",name:"ギャラクシーコイン",initialPrice:100000,issuedSupply:10000000,maxSupply:10000000,circulatingSupply:5000000,volatility:"高変動",step:0.022,maxStep:0.065}
 ];
 let cryptoSchemaReady=Promise.resolve();
 const ETFS=[{symbol:"WST-TECH",name:"WST テクノロジーETF",description:"IT・半導体・通信企業",market:"JP/US",sectors:["情報・通信業","電気機器","Technology","Technology Services","Electronic Technology"],weights:[["JP",0.55],["US",0.45]]},{symbol:"WST-FIN",name:"WST 金融ETF",description:"銀行・証券・保険企業",market:"JP/US",sectors:["銀行業","証券、商品先物取引業","保険業","Finance"],weights:[["JP",0.6],["US",0.4]]},{symbol:"WST-JPGR",name:"WST 日本成長ETF",description:"日本市場の成長企業",market:"JP",sectors:[],weights:[["JP",1]]},{symbol:"WST-USGR",name:"WST 米国成長ETF",description:"米国市場の成長企業",market:"US",sectors:[],weights:[["US",1]]},{symbol:"WST-ALL",name:"WST 全市場ETF",description:"日本・米国の幅広い企業",market:"JP/US",sectors:[],weights:[["JP",0.5],["US",0.5]]},{symbol:"WST-METAL",name:"WST 貴金属ETF",description:"金・銀・プラチナ・パラジウム",market:"METAL",sectors:[],weights:[]}];
