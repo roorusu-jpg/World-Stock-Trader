@@ -370,3 +370,12 @@
 .glossary-card-status{margin-top:10px}
 .glossary-card.unexplained{border-style:dashed}
 @media(max-width:650px){.glossary-tools{grid-template-columns:1fr}}
+
+
+/* Watchlist page */
+.watchlist-table .company-cell{display:flex;align-items:center;gap:10px;min-width:180px}
+.watchlist-table .company-cell>div{display:grid;gap:3px}
+.watchlist-table .company-cell b{font-size:12px}
+.watchlist-table .company-cell small{font-size:10px;color:var(--muted)}
+.watchlist-table .fav-btn:disabled{opacity:.5;cursor:wait}
+@media(max-width:600px){.watchlist-table{min-width:620px}}
