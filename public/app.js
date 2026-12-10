@@ -145,9 +145,27 @@ async function loadMarket(append=false){
  const oldMore=$("#loadMoreMarket");if(oldMore)oldMore.remove();
  if(marketState.offset<d.count){const more=document.createElement("button");more.id="loadMoreMarket";more.className="btn alt";more.textContent="次の50銘柄を読み込む（"+marketState.offset+"/"+d.count+"）";more.onclick=()=>{more.disabled=true;more.textContent="読み込み中…";loadMarket(true)};rows.closest(".market-table-wrap").after(more)}
  document.querySelectorAll("#marketRows tr").forEach(tr=>{tr.style.cursor="pointer";tr.onclick=e=>{if(e.target.closest("[data-fav]"))return;const fav=tr.querySelector("[data-fav]");if(fav)renderCompanyDetail(fav.dataset.fav)}});
- document.querySelectorAll("[data-fav]").forEach(b=>b.onclick=()=>{const key=b.dataset.fav;if(marketState.favorites.has(key))marketState.favorites.delete(key);else marketState.favorites.add(key);localStorage.setItem("wst_favorites",JSON.stringify([...marketState.favorites]));b.classList.toggle("saved",marketState.favorites.has(key));b.textContent=marketState.favorites.has(key)?"★":"☆"});
+ document.querySelectorAll("[data-fav]").forEach(b=>b.onclick=async()=>{const key=b.dataset.fav,wasSaved=marketState.favorites.has(key),method=wasSaved?"DELETE":"POST";b.disabled=true;try{await api("/api/watchlist/"+encodeURIComponent(key),{method});if(wasSaved)marketState.favorites.delete(key);else marketState.favorites.add(key);localStorage.setItem("wst_favorites",JSON.stringify([...marketState.favorites]));b.classList.toggle("saved",marketState.favorites.has(key));b.textContent=marketState.favorites.has(key)?"★":"☆";toast(wasSaved?"ウォッチリストから削除しました":"ウォッチリストに登録しました")}catch(e){toast("お気に入りを保存できませんでした: "+e.message)}finally{b.disabled=false}});
  const latest=d.companies.map(c=>c.quoted_at).filter(Boolean).sort().pop();$("#marketFootnote").textContent=latest?"最終更新："+new Date(latest).toLocaleString("ja-JP"):"仮想株価は毎分更新されます。現実の株価ではありません。";
  }catch(e){rows.innerHTML='<tr><td colspan="7" class="market-empty">銘柄データを読み込めませんでした。再読み込みしてください。</td></tr>';$("#marketCount").textContent="取得エラー";toast(e.message)}
+}
+async function renderWatchlist(){
+ $("#title").textContent="ウォッチリスト";
+ content.innerHTML='<div class="market-wrap"><div class="market-heading"><div><small>YOUR WATCHLIST</small><h2>ウォッチリスト</h2><p>気になる銘柄の株価と前日比をまとめて確認できます。</p></div><span class="market-count" id="watchlistCount">読み込み中…</span></div><div class="market-table-wrap"><table class="market-table watchlist-table"><thead><tr><th>銘柄</th><th>市場</th><th>業種</th><th>株価</th><th>前日比</th><th>登録</th></tr></thead><tbody id="watchlistRows"><tr><td colspan="6" class="market-empty">ウォッチリストを読み込んでいます…</td></tr></tbody></table></div><p class="market-footnote">株式市場の☆から銘柄を追加できます。登録内容はプレイヤーデータとして保存されます。</p><button class="btn alt" id="watchlistGoMarket">株式市場で銘柄を探す</button></div>';
+ const rows=$("#watchlistRows");
+ try{
+  let d=await api("/api/watchlist");
+  if(!d.items.length&&marketState.favorites.size){for(const ticker of [...marketState.favorites]){try{await api("/api/watchlist/"+encodeURIComponent(ticker),{method:"POST"})}catch{}}d=await api("/api/watchlist")}
+  marketState.favorites=new Set(d.items.map(x=>x.ticker));localStorage.setItem("wst_favorites",JSON.stringify([...marketState.favorites]));
+  $("#watchlistCount").textContent=d.items.length+" 銘柄";
+  if(!d.items.length){rows.innerHTML='<tr><td colspan="6" class="market-empty"><b>まだ登録されている銘柄はありません</b><br>株式市場で☆を押すと、ここに追加されます。</td></tr>'}
+  else{
+   rows.innerHTML=d.items.map(c=>{const price=c.price===null?"—":new Intl.NumberFormat("ja-JP",{maximumFractionDigits:2}).format(Number(c.price))+" "+c.currency;const pct=c.change_pct===null?"—":(Number(c.change_pct)>0?"+":"")+Number(c.change_pct).toFixed(2)+"%";return '<tr data-watch-ticker="'+escapeHtml(c.ticker)+'"><td><div class="company-cell" data-company-ticker="'+escapeHtml(c.ticker)+'">'+companyLogo(c.ticker,c.name)+'<div><b>'+escapeHtml(c.name)+'</b><small>'+escapeHtml(c.ticker)+'</small></div></div></td><td>'+escapeHtml(c.exchange||c.market)+'</td><td>'+escapeHtml(c.sector||"その他")+'</td><td class="num">'+price+'</td><td class="num '+(Number(c.change_pct)>0?'up':Number(c.change_pct)<0?'down':'')+'">'+pct+'</td><td><button class="fav-btn saved" data-watch-remove="'+escapeHtml(c.ticker)+'" title="ウォッチリストから削除">★</button></td></tr>'}).join("");
+   rows.querySelectorAll("tr[data-watch-ticker]").forEach(tr=>{tr.style.cursor="pointer";tr.onclick=e=>{if(e.target.closest("[data-watch-remove]"))return;renderCompanyDetail(tr.dataset.watchTicker)}});
+   rows.querySelectorAll("[data-watch-remove]").forEach(b=>b.onclick=async()=>{const ticker=b.dataset.watchRemove;b.disabled=true;try{await api("/api/watchlist/"+encodeURIComponent(ticker),{method:"DELETE"});marketState.favorites.delete(ticker);localStorage.setItem("wst_favorites",JSON.stringify([...marketState.favorites]));renderWatchlist();toast("ウォッチリストから削除しました")}catch(e){b.disabled=false;toast("削除できませんでした: "+e.message)}});
+  }
+ }catch(e){rows.innerHTML='<tr><td colspan="6" class="market-empty">ウォッチリストを読み込めませんでした。再読み込みしてください。</td></tr>';$("#watchlistCount").textContent="取得エラー";toast(e.message)}
+ $("#watchlistGoMarket").onclick=()=>{document.querySelectorAll("[data-page]").forEach(x=>x.classList.toggle("active",x.dataset.page==="market"));renderMarket()};
 }
 function companyProfileFacts(c){
  const key=String(c.ticker||c.name||"company");let hash=2166136261;
@@ -630,7 +648,7 @@ async function renderCalendar(){
 document.addEventListener("click",e=>{const company=e.target.closest("[data-company-ticker]");if(company&&company.dataset.companyTicker){renderCompanyDetail(company.dataset.companyTicker);return}});
 window.addEventListener("popstate",()=>{if(companyPageState)restoreCompanyPage()});
 document.addEventListener("click",e=>{const b=e.target.closest("[data-player-detail]");if(!b)return;renderPlayerDetail(b.dataset.playerDetail)});
-const routes={calendar:renderCalendar,home:renderHome,market:renderMarket,metals:renderMetals,etfs:renderEtfs,crypto:renderCrypto,portfolio:renderPortfolio,bank:renderBank,credit:renderCredit,news:renderNews,glossary:renderGlossary,dividends:renderDividends,ranking:renderRanking,profile:renderProfile,tutorial:renderTutorial};
+const routes={calendar:renderCalendar,home:renderHome,market:renderMarket,watchlist:renderWatchlist,metals:renderMetals,etfs:renderEtfs,crypto:renderCrypto,portfolio:renderPortfolio,bank:renderBank,credit:renderCredit,news:renderNews,glossary:renderGlossary,dividends:renderDividends,ranking:renderRanking,profile:renderProfile,tutorial:renderTutorial};
 document.addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(!b)return;const page=b.dataset.page,render=routes[page];if(typeof render!=="function")return;if(companyPageState)restoreCompanyPage();document.querySelectorAll("[data-page]").forEach(x=>x.classList.toggle("active",x===b));try{const result=render();if(result&&typeof result.catch==="function")result.catch(err=>{console.error("Page render failed:",page,err);toast("画面エラー: "+(err.message||"原因不明"))})}catch(err){console.error("Page render failed:",page,err);toast("画面エラー: "+(err.message||"原因不明"))}});
 function renderTitleScreen(){
  $("#title").textContent="World Stock Trader";
