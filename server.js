@@ -152,11 +152,25 @@ app.post("/api/founder/companies/:ticker/ipo",db,auth,async(req,res,next)=>{cons
  }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
 
 
+
+let founderOpsSchemaReady;
+async function ensureFounderOpsSchema(){
+ if(!pool)return;
+ if(!founderOpsSchemaReady)founderOpsSchemaReady=(async()=>{
+  await pool.query("CREATE TABLE IF NOT EXISTS founder_company_ops(company_id uuid PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,product_name varchar(80) NOT NULL DEFAULT '標準商品',product_price_jpy numeric(14,2) NOT NULL DEFAULT 1000,monthly_demand integer NOT NULL DEFAULT 1000,marketing_budget_jpy numeric(16,2) NOT NULL DEFAULT 0,research_level integer NOT NULL DEFAULT 0,dividend_per_share_jpy numeric(12,2) NOT NULL DEFAULT 0,updated_at timestamptz NOT NULL DEFAULT now())");
+  await pool.query("CREATE TABLE IF NOT EXISTS founder_company_departments(company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,department_key varchar(24) NOT NULL,employees integer NOT NULL DEFAULT 0,PRIMARY KEY(company_id,department_key))");
+  await pool.query("CREATE TABLE IF NOT EXISTS founder_company_cashflow(id bigserial PRIMARY KEY,company_id uuid NOT NULL REFERENCES companies(id) ON DELETE CASCADE,month_number integer NOT NULL,kind varchar(24) NOT NULL,amount_jpy numeric(20,2) NOT NULL,description varchar(160) NOT NULL,created_at timestamptz NOT NULL DEFAULT now())");
+  await pool.query("CREATE INDEX IF NOT EXISTS founder_company_cashflow_idx ON founder_company_cashflow(company_id,month_number DESC,id DESC)");
+ })();
+ return founderOpsSchemaReady;
+}
 app.get("/api/founder/companies/:ticker/finance",db,auth,async(req,res,next)=>{try{
  const q=await pool.query("SELECT fc.company_id,fc.status,c.ticker,c.name,c.currency,f.treasury_jpy,f.employees,f.facility_level,f.months_closed,f.last_revenue_jpy,f.last_expenses_jpy,f.cumulative_revenue_jpy,f.cumulative_expenses_jpy,f.cumulative_profit_jpy FROM founder_companies fc JOIN companies c ON c.id=fc.company_id JOIN founder_company_finances f ON f.company_id=fc.company_id WHERE c.ticker=$1 AND fc.founder_player_id=$2",[String(req.params.ticker||"").toUpperCase(),req.player.id]);
  if(!q.rowCount)return res.status(404).json({message:"自分が設立した会社が見つかりません。"});
- const history=await pool.query("SELECT month_number,revenue_jpy,expenses_jpy,profit_jpy,treasury_after_jpy,closed_at FROM founder_company_finance_history WHERE company_id=$1 ORDER BY month_number DESC LIMIT 12",[q.rows[0].company_id]);
- res.json({company:q.rows[0],history:history.rows});
+ await ensureFounderOpsSchema();
+ const [history,opsQ,deptQ,cashflowQ]=await Promise.all([pool.query("SELECT month_number,revenue_jpy,expenses_jpy,profit_jpy,treasury_after_jpy,closed_at FROM founder_company_finance_history WHERE company_id=$1 ORDER BY month_number DESC LIMIT 12",[q.rows[0].company_id]),pool.query("SELECT * FROM founder_company_ops WHERE company_id=$1",[q.rows[0].company_id]),pool.query("SELECT department_key,employees FROM founder_company_departments WHERE company_id=$1 ORDER BY department_key",[q.rows[0].company_id]),pool.query("SELECT month_number,kind,amount_jpy,description,created_at FROM founder_company_cashflow WHERE company_id=$1 ORDER BY id DESC LIMIT 30",[q.rows[0].company_id])]);
+ const defaults={product_name:"標準商品",product_price_jpy:1000,monthly_demand:1000,marketing_budget_jpy:0,research_level:0,dividend_per_share_jpy:0};
+ res.json({company:q.rows[0],history:history.rows,operations:{...defaults,...(opsQ.rows[0]||{})},departments:deptQ.rows,cashflow:cashflowQ.rows});
  }catch(e){next(e)}});
 app.post("/api/founder/companies/:ticker/capital",db,auth,async(req,res,next)=>{const client=await pool.connect();try{
  await client.query("BEGIN");const amount=Number(req.body.amount),ticker=String(req.params.ticker||"").toUpperCase();
@@ -194,13 +208,65 @@ app.post("/api/founder/companies/:ticker/close-month",db,auth,async(req,res,next
  await client.query("BEGIN");const ticker=String(req.params.ticker||"").toUpperCase();
  const co=await client.query("SELECT fc.company_id FROM founder_companies fc JOIN companies c ON c.id=fc.company_id WHERE c.ticker=$1 AND fc.founder_player_id=$2 FOR UPDATE OF fc",[ticker,req.player.id]);
  if(!co.rowCount){await client.query("ROLLBACK");return res.status(404).json({message:"会社が見つかりません。"});}
+ await ensureFounderOpsSchema();
  const f=await client.query("SELECT * FROM founder_company_finances WHERE company_id=$1 FOR UPDATE",[co.rows[0].company_id]),v=f.rows[0],employees=Number(v.employees),level=Number(v.facility_level),month=Number(v.months_closed)+1;
- const revenue=Math.round(1000000+level*2000000+employees*450000+level*employees*150000),expenses=Math.round(employees*300000+level*500000+revenue*.30+300000);
+ const opsQ=await client.query("SELECT * FROM founder_company_ops WHERE company_id=$1 FOR UPDATE",[co.rows[0].company_id]),ops=opsQ.rows[0]||{product_price_jpy:1000,monthly_demand:1000,marketing_budget_jpy:0,research_level:0,product_name:"標準商品"};
+ const baseRevenue=Math.round(1000000+level*2000000+employees*450000+level*employees*150000),salesRevenue=Math.round(Number(ops.product_price_jpy)*Number(ops.monthly_demand)*(1+Number(ops.research_level)*0.05)),revenue=baseRevenue+salesRevenue,expenses=Math.round(employees*300000+level*500000+revenue*.30+300000+Number(ops.marketing_budget_jpy||0));
  if(Number(v.treasury_jpy)<expenses){await client.query("ROLLBACK");return res.status(400).json({error:"INSUFFICIENT_TREASURY",message:"今月の運営費が不足しています。会社に資本金を追加してください。",requiredJpy:expenses,treasuryJpy:Number(v.treasury_jpy)});}
  const profit=revenue-expenses,treasury=Number(v.treasury_jpy)+profit;
  await client.query("UPDATE founder_company_finances SET treasury_jpy=$1,months_closed=$2,last_revenue_jpy=$3,last_expenses_jpy=$4,cumulative_revenue_jpy=cumulative_revenue_jpy+$3,cumulative_expenses_jpy=cumulative_expenses_jpy+$4,cumulative_profit_jpy=cumulative_profit_jpy+$5,updated_at=now() WHERE company_id=$6",[treasury,month,revenue,expenses,profit,co.rows[0].company_id]);
  await client.query("INSERT INTO founder_company_finance_history(company_id,month_number,revenue_jpy,expenses_jpy,profit_jpy,treasury_after_jpy) VALUES($1,$2,$3,$4,$5,$6)",[co.rows[0].company_id,month,revenue,expenses,profit,treasury]);
+ await client.query("INSERT INTO founder_company_cashflow(company_id,month_number,kind,amount_jpy,description) VALUES($1,$2,'OPERATING_IN',$3,$4),($1,$2,'OPERATING_OUT',$5,$6),($1,$2,'PROFIT',$7,$8)",[co.rows[0].company_id,month,revenue,ops.product_name+"の売上を含む月次収入",expenses,"給与・設備・販促等の月次支出",profit,"月次決算利益"]);
  await client.query("COMMIT");res.json({success:true,month,revenueJpy:revenue,expensesJpy:expenses,profitJpy:profit,treasuryJpy:treasury});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
+
+
+app.post("/api/founder/companies/:ticker/operations",db,auth,async(req,res,next)=>{try{
+ await ensureFounderOpsSchema();
+ const ticker=String(req.params.ticker||"").toUpperCase(),name=String(req.body.productName||"").trim().slice(0,80),price=Number(req.body.productPrice),demand=Number(req.body.monthlyDemand),marketing=Number(req.body.marketingBudget);
+ const own=await pool.query("SELECT fc.company_id FROM founder_companies fc JOIN companies c ON c.id=fc.company_id WHERE c.ticker=$1 AND fc.founder_player_id=$2",[ticker,req.player.id]);
+ if(!own.rowCount)return res.status(404).json({message:"会社が見つかりません。"});
+ if(name.length<1||!Number.isSafeInteger(price)||price<1||price>10000000||!Number.isSafeInteger(demand)||demand<0||demand>10000000||!Number.isSafeInteger(marketing)||marketing<0||marketing>100000000)return res.status(400).json({message:"商品名・販売価格・販売予定数・広告予算を確認してください。"});
+ const q=await pool.query("INSERT INTO founder_company_ops(company_id,product_name,product_price_jpy,monthly_demand,marketing_budget_jpy) VALUES($1,$2,$3,$4,$5) ON CONFLICT(company_id) DO UPDATE SET product_name=EXCLUDED.product_name,product_price_jpy=EXCLUDED.product_price_jpy,monthly_demand=EXCLUDED.monthly_demand,marketing_budget_jpy=EXCLUDED.marketing_budget_jpy,updated_at=now() RETURNING *",[own.rows[0].company_id,name,price,demand,marketing]);
+ res.json({success:true,operations:q.rows[0]});
+ }catch(e){next(e)}});
+app.post("/api/founder/companies/:ticker/departments",db,auth,async(req,res,next)=>{try{
+ await ensureFounderOpsSchema();
+ const ticker=String(req.params.ticker||"").toUpperCase(),key=String(req.body.departmentKey||""),employees=Number(req.body.employees),allowed=["management","development","production","sales"];
+ if(!allowed.includes(key)||!Number.isSafeInteger(employees)||employees<0||employees>5000)return res.status(400).json({message:"部署または人数を確認してください。"});
+ const own=await pool.query("SELECT fc.company_id,f.employees AS total_employees FROM founder_companies fc JOIN companies c ON c.id=fc.company_id JOIN founder_company_finances f ON f.company_id=fc.company_id WHERE c.ticker=$1 AND fc.founder_player_id=$2",[ticker,req.player.id]);
+ if(!own.rowCount)return res.status(404).json({message:"会社が見つかりません。"});
+ const current=await pool.query("SELECT COALESCE(SUM(employees),0)::int AS allocated FROM founder_company_departments WHERE company_id=$1 AND department_key<>$2",[own.rows[0].company_id,key]);
+ if(Number(current.rows[0].allocated)+employees>Number(own.rows[0].total_employees))return res.status(400).json({message:"部署への配属人数の合計は従業員数を超えられません。"});
+ await pool.query("INSERT INTO founder_company_departments(company_id,department_key,employees) VALUES($1,$2,$3) ON CONFLICT(company_id,department_key) DO UPDATE SET employees=EXCLUDED.employees",[own.rows[0].company_id,key,employees]);
+ const rows=await pool.query("SELECT department_key,employees FROM founder_company_departments WHERE company_id=$1 ORDER BY department_key",[own.rows[0].company_id]);
+ res.json({success:true,departments:rows.rows});
+ }catch(e){next(e)}});
+app.post("/api/founder/companies/:ticker/research",db,auth,async(req,res,next)=>{const client=await pool.connect();try{
+ await ensureFounderOpsSchema();await client.query("BEGIN");
+ const ticker=String(req.params.ticker||"").toUpperCase(),own=await client.query("SELECT fc.company_id FROM founder_companies fc JOIN companies c ON c.id=fc.company_id WHERE c.ticker=$1 AND fc.founder_player_id=$2 FOR UPDATE OF fc",[ticker,req.player.id]);
+ if(!own.rowCount){await client.query("ROLLBACK");return res.status(404).json({message:"会社が見つかりません。"});}
+ const id=own.rows[0].company_id,ops=await client.query("SELECT * FROM founder_company_ops WHERE company_id=$1 FOR UPDATE",[id]),level=Number(ops.rows[0]?.research_level||0),cost=(level+1)*5000000;
+ const f=await client.query("SELECT treasury_jpy FROM founder_company_finances WHERE company_id=$1 FOR UPDATE",[id]);
+ if(Number(f.rows[0].treasury_jpy)<cost){await client.query("ROLLBACK");return res.status(400).json({message:"研究開発費が不足しています。"});}
+ await client.query("UPDATE founder_company_finances SET treasury_jpy=treasury_jpy-$1,updated_at=now() WHERE company_id=$2",[cost,id]);
+ const u=await client.query("INSERT INTO founder_company_ops(company_id,research_level) VALUES($1,1) ON CONFLICT(company_id) DO UPDATE SET research_level=founder_company_ops.research_level+1,updated_at=now() RETURNING research_level",[id]);
+ await client.query("COMMIT");res.json({success:true,researchLevel:u.rows[0].research_level,costJpy:cost});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
+app.post("/api/founder/companies/:ticker/dividend",db,auth,async(req,res,next)=>{const client=await pool.connect();try{
+ await ensureFounderOpsSchema();await client.query("BEGIN");
+ const ticker=String(req.params.ticker||"").toUpperCase(),perShare=Number(req.body.perShare);
+ if(!Number.isSafeInteger(perShare)||perShare<1||perShare>10000){await client.query("ROLLBACK");return res.status(400).json({message:"1株あたり配当は1〜10,000円で指定してください。"});}
+ const own=await client.query("SELECT fc.company_id,fc.issued_shares,fc.founder_shares,c.is_listed FROM founder_companies fc JOIN companies c ON c.id=fc.company_id WHERE c.ticker=$1 AND fc.founder_player_id=$2 FOR UPDATE OF fc",[ticker,req.player.id]);
+ if(!own.rowCount){await client.query("ROLLBACK");return res.status(404).json({message:"会社が見つかりません。"});}
+ const id=own.rows[0].company_id,shares=await client.query("SELECT player_id,quantity FROM holdings WHERE company_id=$1 AND quantity>0",[id]);
+ const recipients=shares.rows.length?shares.rows:[{player_id:req.player.id,quantity:own.rows[0].founder_shares}];
+ const payout=recipients.reduce((sum,r)=>sum+Math.floor(Number(r.quantity)*perShare),0),f=await client.query("SELECT treasury_jpy FROM founder_company_finances WHERE company_id=$1 FOR UPDATE",[id]);
+ if(payout<=0||Number(f.rows[0].treasury_jpy)<payout){await client.query("ROLLBACK");return res.status(400).json({message:"配当総額に対して会社資金が不足しています。",requiredJpy:payout,treasuryJpy:Number(f.rows[0].treasury_jpy)});}
+ await client.query("UPDATE founder_company_finances SET treasury_jpy=treasury_jpy-$1,updated_at=now() WHERE company_id=$2",[payout,id]);
+ for(const r of recipients)await client.query("UPDATE players SET cash_jpy=cash_jpy+$1,updated_at=now() WHERE id=$2",[Math.floor(Number(r.quantity)*perShare),r.player_id]);
+ await client.query("UPDATE founder_company_ops SET dividend_per_share_jpy=$1,updated_at=now() WHERE company_id=$2",[perShare,id]);
+ await client.query("COMMIT");res.json({success:true,perShare,payoutJpy:payout,recipients:recipients.length});
  }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
 
 app.get("/api/companies",db,async(req,res,next)=>{try{const market=["JP","US"].includes(req.query.market)?req.query.market:null;const exchange=String(req.query.exchange||"").slice(0,30);const sector=String(req.query.sector||"").trim().slice(0,60);const q=String(req.query.q||"").trim().slice(0,80);const sort=["name","price_asc","price_desc","change_desc","change_asc","volume_desc"].includes(req.query.sort)?req.query.sort:"name";const limit=Math.min(Math.max(Number(req.query.limit)||50,1),100);const offset=Math.max(0,Math.min(Number(req.query.offset)||0,10000));const values=[];const where=["c.is_listed=true"];if(market){values.push(market);where.push("c.market=$"+values.length)}if(exchange){values.push(exchange);where.push("c.exchange=$"+values.length)}if(sector){values.push(sector);where.push("COALESCE(NULLIF(c.sector,''),NULLIF(c.metadata->>'sector',''),NULLIF(c.metadata->>'industry',''),'その他')=$"+values.length)}if(q){values.push("%"+q+"%");where.push("(c.name ILIKE $"+values.length+" OR c.ticker ILIKE $"+values.length+" OR COALESCE(c.sector,'') ILIKE $"+values.length+")")}const countResult=await pool.query("SELECT COUNT(*)::int AS count FROM companies c WHERE "+where.join(" AND "),values);values.push(limit);const order={name:"c.name ASC",price_asc:"mq.price ASC NULLS LAST",price_desc:"mq.price DESC NULLS LAST",change_desc:"change_pct DESC NULLS LAST",change_asc:"change_pct ASC NULLS LAST",volume_desc:"mq.volume DESC NULLS LAST"}[sort];const sql="SELECT c.id,c.ticker,c.name,c.market,c.exchange,COALESCE(NULLIF(c.sector,''),NULLIF(c.metadata->>'sector',''),NULLIF(c.metadata->>'industry',''),'その他') AS sector,c.is_fictional,c.currency,mq.price,mq.previous_close,mq.volume,mq.quoted_at,mq.source,CASE WHEN mq.previous_close>0 THEN ROUND(((mq.price-mq.previous_close)/mq.previous_close*100)::numeric,2) ELSE NULL END AS change_pct FROM companies c LEFT JOIN LATERAL (SELECT price,previous_close,volume,quoted_at,source FROM market_quotes WHERE company_id=c.id ORDER BY quoted_at DESC LIMIT 1) mq ON true WHERE "+where.join(" AND ")+" ORDER BY "+order+" LIMIT $"+values.length+" OFFSET $"+(values.length+1);values.push(offset);const result=await pool.query(sql,values);res.json({companies:result.rows,count:countResult.rows[0].count,offset,limit})}catch(e){next(e)}});
