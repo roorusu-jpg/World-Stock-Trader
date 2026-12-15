@@ -230,6 +230,25 @@ app.post("/api/founder/companies/:ticker/operations",db,auth,async(req,res,next)
  const q=await pool.query("INSERT INTO founder_company_ops(company_id,product_name,product_price_jpy,monthly_demand,marketing_budget_jpy) VALUES($1,$2,$3,$4,$5) ON CONFLICT(company_id) DO UPDATE SET product_name=EXCLUDED.product_name,product_price_jpy=EXCLUDED.product_price_jpy,monthly_demand=EXCLUDED.monthly_demand,marketing_budget_jpy=EXCLUDED.marketing_budget_jpy,updated_at=now() RETURNING *",[own.rows[0].company_id,name,price,demand,marketing]);
  res.json({success:true,operations:q.rows[0]});
  }catch(e){next(e)}});
+app.post("/api/founder/companies/:ticker/auto-settings",db,auth,async(req,res,next)=>{const client=await pool.connect();try{
+ await ensureFounderOpsSchema();await client.query("BEGIN");
+ const ticker=String(req.params.ticker||"").toUpperCase();
+ const own=await client.query("SELECT fc.company_id,f.treasury_jpy,f.employees,f.facility_level FROM founder_companies fc JOIN companies c ON c.id=fc.company_id JOIN founder_company_finances f ON f.company_id=fc.company_id WHERE c.ticker=$1 AND fc.founder_player_id=$2 FOR UPDATE OF fc,f",[ticker,req.player.id]);
+ if(!own.rowCount){await client.query("ROLLBACK");return res.status(404).json({message:"会社が見つかりません。"});}
+ const co=own.rows[0],id=co.company_id,employees=Number(co.employees),facility=Number(co.facility_level),treasury=Math.max(0,Number(co.treasury_jpy));
+ const old=await client.query("SELECT product_name,product_price_jpy,research_level FROM founder_company_ops WHERE company_id=$1 FOR UPDATE",[id]);
+ const previous=old.rows[0]||{},research=Number(previous.research_level||0);
+ const productPrice=Math.max(1,Math.min(10000000,Math.round(Number(previous.product_price_jpy||1000))));
+ const monthlyDemand=Math.max(0,Math.min(10000000,Math.round(Math.max(500,employees*120+facility*300)*(1+research*.05))));
+ const baseRevenue=1000000+facility*2000000+employees*450000+facility*employees*150000;
+ const projectedSales=productPrice*monthlyDemand*(1+research*.05);
+ const marketingBudget=Math.max(0,Math.min(100000000,Math.floor(Math.min(treasury*.01,(baseRevenue+projectedSales)*.02))));
+ const management=Math.floor(employees*.1),development=Math.floor(employees*.2),production=Math.floor(employees*.5),sales=employees-management-development-production;
+ await client.query("INSERT INTO founder_company_ops(company_id,product_name,product_price_jpy,monthly_demand,marketing_budget_jpy) VALUES($1,$2,$3,$4,$5) ON CONFLICT(company_id) DO UPDATE SET product_name=EXCLUDED.product_name,product_price_jpy=EXCLUDED.product_price_jpy,monthly_demand=EXCLUDED.monthly_demand,marketing_budget_jpy=EXCLUDED.marketing_budget_jpy,updated_at=now()",[id,String(previous.product_name||"標準商品"),productPrice,monthlyDemand,marketingBudget]);
+ for(const [key,count] of [["management",management],["development",development],["production",production],["sales",sales]]) await client.query("INSERT INTO founder_company_departments(company_id,department_key,employees) VALUES($1,$2,$3) ON CONFLICT(company_id,department_key) DO UPDATE SET employees=EXCLUDED.employees",[id,key,count]);
+ await client.query("COMMIT");
+ res.json({success:true,settings:{productPrice,monthlyDemand,marketingBudget,departments:{management,development,production,sales},researchLevel:research,dividendPerShare:0}});
+ }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
 app.post("/api/founder/companies/:ticker/departments",db,auth,async(req,res,next)=>{try{
  await ensureFounderOpsSchema();
  const ticker=String(req.params.ticker||"").toUpperCase(),key=String(req.body.departmentKey||""),employees=Number(req.body.employees),allowed=["management","development","production","sales"];
