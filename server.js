@@ -235,19 +235,22 @@ app.post("/api/founder/companies/:ticker/auto-settings",db,auth,async(req,res,ne
  const ticker=String(req.params.ticker||"").toUpperCase();
  const own=await client.query("SELECT fc.company_id,f.treasury_jpy,f.employees,f.facility_level FROM founder_companies fc JOIN companies c ON c.id=fc.company_id JOIN founder_company_finances f ON f.company_id=fc.company_id WHERE c.ticker=$1 AND fc.founder_player_id=$2 FOR UPDATE OF fc,f",[ticker,req.player.id]);
  if(!own.rowCount){await client.query("ROLLBACK");return res.status(404).json({message:"会社が見つかりません。"});}
- const co=own.rows[0],id=co.company_id,employees=Number(co.employees),facility=Number(co.facility_level),treasury=Math.max(0,Number(co.treasury_jpy));
+ const co=own.rows[0],id=co.company_id,initialEmployees=Number(co.employees),facility=Number(co.facility_level),initialTreasury=Math.max(0,Number(co.treasury_jpy));
  const old=await client.query("SELECT product_name,product_price_jpy,research_level FROM founder_company_ops WHERE company_id=$1 FOR UPDATE",[id]);
  const previous=old.rows[0]||{},research=Number(previous.research_level||0);
  const productPrice=Math.max(1,Math.min(10000000,Math.round(Number(previous.product_price_jpy||1000))));
- const monthlyDemand=Math.max(0,Math.min(10000000,Math.round(Math.max(500,employees*120+facility*300)*(1+research*.05))));
- const baseRevenue=1000000+facility*2000000+employees*450000+facility*employees*150000;
- const projectedSales=productPrice*monthlyDemand*(1+research*.05);
- const marketingBudget=Math.max(0,Math.min(100000000,Math.floor(Math.min(treasury*.01,(baseRevenue+projectedSales)*.02))));
+ // Hire only when the company can pay the hiring fee and retain at least three months of projected operating costs.
+ const estimate=n=>{const demand=Math.max(0,Math.min(10000000,Math.round(Math.max(500,n*120+facility*300)*(1+research*.05))));const base=1000000+facility*2000000+n*450000+facility*n*150000;const sales=productPrice*demand*(1+research*.05);const ads=Math.max(0,Math.min(100000000,Math.floor(Math.min(Math.max(0,initialTreasury-n*250000)*.01,(base+sales)*.02))));const expense=Math.round(n*300000+facility*500000+(base+sales)*.30+300000+ads);return {demand,base,sales,ads,expense};};
+ let low=0,high=Math.max(0,5000-initialEmployees),hire=0;
+ while(low<=high){const mid=Math.floor((low+high)/2),e=estimate(initialEmployees+mid),remaining=initialTreasury-mid*250000;if(remaining>=e.expense*3){hire=mid;low=mid+1}else high=mid-1;}
+ const employees=initialEmployees+hire,hireCost=hire*250000,treasury=initialTreasury-hireCost,plan=estimate(employees);
+ const monthlyDemand=plan.demand,baseRevenue=plan.base,projectedSales=plan.sales,marketingBudget=Math.max(0,Math.min(100000000,Math.floor(Math.min(treasury*.01,(baseRevenue+projectedSales)*.02))));
+ if(hire>0){await client.query("UPDATE founder_company_finances SET employees=$1,treasury_jpy=$2,updated_at=now() WHERE company_id=$3",[employees,treasury,id]);await client.query("INSERT INTO founder_company_cashflow(company_id,month_number,kind,amount_jpy,description) VALUES($1,(SELECT months_closed FROM founder_company_finances WHERE company_id=$1),'hiring',$2,$3)",[id,-hireCost,"自動採用 "+hire+"人"]);}
  const management=Math.floor(employees*.1),development=Math.floor(employees*.2),production=Math.floor(employees*.5),sales=employees-management-development-production;
  await client.query("INSERT INTO founder_company_ops(company_id,product_name,product_price_jpy,monthly_demand,marketing_budget_jpy) VALUES($1,$2,$3,$4,$5) ON CONFLICT(company_id) DO UPDATE SET product_name=EXCLUDED.product_name,product_price_jpy=EXCLUDED.product_price_jpy,monthly_demand=EXCLUDED.monthly_demand,marketing_budget_jpy=EXCLUDED.marketing_budget_jpy,updated_at=now()",[id,String(previous.product_name||"標準商品"),productPrice,monthlyDemand,marketingBudget]);
  for(const [key,count] of [["management",management],["development",development],["production",production],["sales",sales]]) await client.query("INSERT INTO founder_company_departments(company_id,department_key,employees) VALUES($1,$2,$3) ON CONFLICT(company_id,department_key) DO UPDATE SET employees=EXCLUDED.employees",[id,key,count]);
  await client.query("COMMIT");
- res.json({success:true,settings:{productPrice,monthlyDemand,marketingBudget,departments:{management,development,production,sales},researchLevel:research,dividendPerShare:0}});
+ res.json({success:true,hireCount:hire,hireCostJpy:hireCost,employees,treasuryJpy:treasury,settings:{productPrice,monthlyDemand,marketingBudget,departments:{management,development,production,sales},researchLevel:research,dividendPerShare:0}});
  }catch(e){await client.query("ROLLBACK");next(e)}finally{client.release()}});
 app.post("/api/founder/companies/:ticker/departments",db,auth,async(req,res,next)=>{try{
  await ensureFounderOpsSchema();
