@@ -458,3 +458,6 @@
 .founder-extended-grid input,.founder-extended-grid select{width:100%;min-width:0;padding:10px;border:1px solid var(--border);border-radius:9px;background:var(--surface);color:var(--text)}
 .founder-extended-grid .primary-button{min-height:38px}
 @media(max-width:700px){.founder-extended-grid{grid-template-columns:1fr}}
+
+.founder-history+.founder-history{margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+.founder-history-row span{min-width:0;overflow-wrap:anywhere}
